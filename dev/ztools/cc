@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+# Apple C compiler stand-in for Rust crates
+import os, sys
+Z = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../ziglang")
+skip = False; a = []
+for x in sys.argv[1:]:
+    if skip: skip = False; continue
+    if x in ("-arch", "-isysroot", "-target"): skip = True; continue
+    if x.startswith(("--target=", "-miphoneos-version-min", "-mios-version-min")): continue
+    a.append(x)
+os.execv(Z + "/zig", ["zig", "cc", "-target", "aarch64-ios.17.0", "-isystem", Z + "/lib/libc/include/any-darwin-any", *a])

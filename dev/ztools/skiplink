@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+# boringtun also wants a shared library we never use; only the static one matters
+import sys
+a=sys.argv; open(a[a.index("-o")+1],"wb").close()
