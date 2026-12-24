@@ -1,0 +1,27 @@
+# private: never commit
+voice/pairing.plist
+voice/ai.txt
+voice/.livecontainer
+voice/.phone-address
+*.mobileprovision
+*.p12
+.env*
+# fetched by dev/setup.sh or built
+dev/agent/
+dev/cargo/
+dev/device-hub-ios/
+dev/emptysdk/
+dev/lld/
+dev/rustup/
+dev/zig/
+dev/ziglang
+dev/phonecore/target/
+dev/python/
+dev/whisper/src/
+dev/whisper/enc/
+dev/whisper/out-*/
+dev/whisper/*.bin
+dev/whisper/*.zip
+voice/build/
+*.ipa
+__pycache__/
