@@ -1,0 +1,68 @@
+--- a/idevice/src/services/core_device/app_service.rs
++++ b/idevice/src/services/core_device/app_service.rs
+@@ -202,10 +202,12 @@
+         kill_existing: bool,
+         start_suspended: bool,
+         environment: Option<plist::Dictionary>,
+-        platform_options: Option<plist::Dictionary>,
++        mut platform_options: Option<plist::Dictionary>,
+         stdio_uuid: Option<uuid::Uuid>,
+     ) -> Result<LaunchResponse, IdeviceError> {
+         let bundle_id = bundle_id.into();
++        // Hey Phone: a link for the app to open. The phone expects it beside the platform options, not in them.
++        let link = platform_options.as_mut().and_then(|o| o.remove("payloadURL"));
+ 
+         let req = crate::plist!({
+             "applicationSpecifier": {
+@@ -228,6 +230,9 @@
+ 
+         let req: XPCObject = req.into();
+         let mut req = req.to_dictionary().unwrap();
++        if let (Some(l), Some(XPCObject::Dictionary(o))) = (link, req.get_mut("options")) {
++            o.insert("payloadURL".into(), crate::plist!({ "relative": l }).into());
++        }
+         req.insert(
+             "standardIOIdentifiers".into(),
+             match stdio_uuid {
+--- a/idevice/src/services/core_device/hid.rs
++++ b/idevice/src/services/core_device/hid.rs
+@@ -840,17 +840,32 @@
+         Ok(())
+     }
+ 
+-    /// Indigo's digitizer envelope is not wire-compatible with the captured
+-    /// iOS path. Use [`UniversalHidServiceClient::send_touch`] instead.
++    /// One finger event; positions are fractions (0..1) of the screen. Same envelope pymobiledevice3 sends on iOS 27.
+     pub async fn send_digitizer(
+         &mut self,
+-        _point_one: (f64, f64),
++        (x, y): (f64, f64),
+         _point_two: Option<(f64, f64)>,
+-        _event_type: DigitizerEventType,
+-        _edge: DigitizerEdge,
+-        _target: DigitizerTarget,
++        event_type: DigitizerEventType,
++        edge: DigitizerEdge,
++        target: DigitizerTarget,
+     ) -> Result<(), HidError> {
+-        Err(HidInputError::UnsupportedIndigoEvent("digitizer").into())
++        let mut point = Dictionary::new();
++        point.insert("x".into(), XPCObject::Double(x.clamp(0.0, 1.0)));
++        point.insert("y".into(), XPCObject::Double(y.clamp(0.0, 1.0)));
++        let mut payload = Dictionary::new();
++        payload.insert("pointOne".into(), XPCObject::Dictionary(point));
++        payload.insert("eventType".into(), XPCObject::UInt64(event_type.raw()));
++        payload.insert("edge".into(), XPCObject::UInt64(edge.raw()));
++        payload.insert("target".into(), XPCObject::UInt64(target.raw()));
++        let mut request = Dictionary::new();
++        request.insert("messageType".into(), XPCObject::String("IndigoDigitizerEvent".into()));
++        request.insert("payload".into(), XPCObject::Dictionary(payload));
++        request.insert(
++            "featureIdentifier".into(),
++            XPCObject::String("com.apple.coredevice.feature.remote.hid.digitizer".into()),
++        );
++        self.inner.send_object(request, false).await?;
++        Ok(())
+     }
+ 
+     /// Indigo's scroll envelope is not wire-compatible with the captured iOS
