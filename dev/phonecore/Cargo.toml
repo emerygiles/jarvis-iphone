@@ -1,0 +1,26 @@
+[package]
+name = "phonecore"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+boringtun = { version = "0.7.1", default-features = false }
+idevice = { path = "../device-hub-ios/Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "core_device", "rsd", "display_stream"] }
+plist = "1.10"
+serde_json = "1.0"
+regex-lite = "0.1"
+png = "0.17"
+tokio = { version = "1.53", features = ["net", "rt", "rt-multi-thread", "time", "sync"] }
+
+[dev-dependencies]
+mdns-sd = "0.13"
+tokio = { version = "1.53", features = ["full"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
