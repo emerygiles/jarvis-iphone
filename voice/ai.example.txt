@@ -1,0 +1,2 @@
+https://openrouter.ai/api/v1/chat/completions anthropic/claude-haiku-5.5 YOUR_OPENROUTER_KEY
+https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1/chat/completions @cf/google/gemma-4-26b-a4b-it YOUR_CLOUDFLARE_TOKEN
