@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Put the built Hey Phone app into LiveContainer over Wi-Fi and open it.  install.py --open only opens it."""
+"""Put the built Hey Phone app into LiveContainer over Wi-Fi and open it.  install.py --open only opens it, --copy only copies it."""
 import asyncio, plistlib, sys, time, zipfile
 from pathlib import Path
 from pymobiledevice3.remote.core_device.app_service import AppServiceService
@@ -35,7 +35,18 @@ async def main():
                     try: await fs.stat(f"{root}/{x}/Documents/token.txt")
                     except Exception: continue
                     await fs.set_file_contents(f"{root}/{x}/Documents/ai.txt", ai.read_bytes()); print("AI settings copied")
+                    m = Path(__file__).parent.parent / "dev/whisper/ggml-small.en-q5_1.bin"; there = f"{root}/{x}/Documents/{m.name}"  # the app downloads this itself when it is missing
+                    try: have = (await fs.stat(there))["st_size"]
+                    except Exception: have = 0
+                    enc = m.parent / "enc/ggml-small.en-encoder.mlmodelc"  # the half that runs on the Neural Engine
+                    for f in sorted(q for q in enc.rglob("*") if q.is_file()):
+                        to = f"{root}/{x}/Documents/{f.relative_to(enc.parent)}"
+                        try: same = (await fs.stat(to))["st_size"] == f.stat().st_size
+                        except Exception: same = False
+                        if not same: await fs.makedirs(to.rsplit("/", 1)[0]); await fs.set_file_contents(to, f.read_bytes()); print("copied", f.name, flush=True)
+                    if have != m.stat().st_size: t = time.monotonic(); await fs.set_file_contents(there, m.read_bytes()); print(f"Whisper copied in {time.monotonic() - t:.0f}s", flush=True)
             print("installed")
+        if "--copy" in sys.argv: return  # leaves the screen alone
         phone = Phone(hid, cap, apps)
         await apps.launch_application(HOST, kill_existing=True); await asyncio.sleep(3)
         async def row():

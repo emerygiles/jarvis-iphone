@@ -15,12 +15,12 @@ __attribute__((objc_root_class)) @interface NSObject
 + (id)stringWithContentsOfFile:(id)p encoding:(NSUInteger)e error:(id *)x;
 - (BOOL)writeToFile:(id)p atomically:(BOOL)a encoding:(NSUInteger)e error:(id *)x;
 - (const char *)UTF8String; - (id)initWithData:(id)d encoding:(NSUInteger)e; - (id)lowercaseString; - (NSUInteger)length; - (BOOL)isEqualToString:(id)s;
-- (Range)rangeOfString:(id)s; - (id)substringFromIndex:(NSUInteger)i; - (id)substringToIndex:(NSUInteger)i; - (id)dataUsingEncoding:(NSUInteger)e; - (id)stringByTrimmingCharactersInSet:(id)c;
+- (Range)rangeOfString:(id)s; - (BOOL)hasSuffix:(id)s; - (id)substringFromIndex:(NSUInteger)i; - (id)substringToIndex:(NSUInteger)i; - (id)dataUsingEncoding:(NSUInteger)e; - (id)stringByTrimmingCharactersInSet:(id)c;
 - (id)stringByAppendingPathComponent:(id)s;
 @end
 @interface NSCharacterSet : NSObject + (id)alphanumericCharacterSet; - (id)invertedSet; @end
 @interface NSData : NSObject + (id)dataWithBytes:(const void *)b length:(NSUInteger)n; - (const void *)bytes; - (NSUInteger)length; @end
-@interface NSDictionary : NSObject + (id)dictionaryWithObject:(id)o forKey:(id)k; - (id)objectForKey:(id)k; @end
+@interface NSDictionary : NSObject + (id)dictionaryWithObject:(id)o forKey:(id)k; - (id)objectForKey:(id)k; - (id)allKeys; @end
 @interface NSJSONSerialization : NSObject
 + (id)dataWithJSONObject:(id)o options:(NSUInteger)f error:(id *)e; + (id)JSONObjectWithData:(id)d options:(NSUInteger)f error:(id *)e;
 @end
@@ -63,7 +63,7 @@ __attribute__((objc_root_class)) @interface NSObject
 @interface SFTranscription : NSObject - (id)formattedString; @end
 @interface SFSpeechRecognitionResult : NSObject - (SFTranscription *)bestTranscription; - (BOOL)isFinal; @end
 @interface SFSpeechAudioBufferRecognitionRequest : NSObject
-- (void)setShouldReportPartialResults:(BOOL)b; - (void)setRequiresOnDeviceRecognition:(BOOL)b; - (void)appendAudioPCMBuffer:(id)b; - (void)endAudio;
+- (void)setShouldReportPartialResults:(BOOL)b; - (void)setRequiresOnDeviceRecognition:(BOOL)b; - (void)setContextualStrings:(id)a; - (void)appendAudioPCMBuffer:(id)b; - (void)endAudio;
 @end
 @interface SFSpeechRecognitionTask : NSObject - (void)cancel; @end
 @interface SFSpeechRecognizer : NSObject
@@ -74,7 +74,7 @@ __attribute__((objc_root_class)) @interface NSObject
 @interface NSMutableArray : NSArray + (id)array; - (void)addObject:(id)o; @end
 @interface NSNumber : NSObject + (id)numberWithDouble:(double)d; @end
 @interface NSURL : NSObject + (id)fileURLWithPath:(id)p; + (id)URLWithString:(id)s; @end
-@interface NSData (B64) - (id)base64EncodedStringWithOptions:(NSUInteger)o; - (BOOL)writeToFile:(id)p atomically:(BOOL)a; @end
+@interface NSData (B64) + (id)dataWithContentsOfFile:(id)p; - (id)base64EncodedStringWithOptions:(NSUInteger)o; - (BOOL)writeToFile:(id)p atomically:(BOOL)a; @end
 @interface UIImage : NSObject + (id)imageWithContentsOfFile:(id)p; - (void)drawInRect:(Rect)r; @end
 @interface VNRequest : NSObject - (void)setUsesCPUOnly:(BOOL)b; - (NSArray *)results; @end
 @interface VNRecognizeTextRequest : VNRequest - (void)setRecognitionLevel:(long)l; - (void)setUsesLanguageCorrection:(BOOL)b; @end
@@ -87,7 +87,17 @@ extern NSData *UIImageJPEGRepresentation(id, double);
 @interface NSMutableURLRequest : NSObject + (id)requestWithURL:(id)u; - (void)setHTTPMethod:(id)m; - (void)setHTTPBody:(id)d; - (void)setTimeoutInterval:(double)t; - (void)setValue:(id)v forHTTPHeaderField:(id)f; @end
 @interface NSURLSessionTask : NSObject - (void)resume; @end
 @interface NSURLSession : NSObject + (id)sharedSession; - (NSURLSessionTask *)dataTaskWithURL:(id)u completionHandler:(void (^)(NSData *, id, NSError *))h; - (NSURLSessionTask *)dataTaskWithRequest:(id)q completionHandler:(void (^)(NSData *, id, NSError *))h; @end
-extern id NSHomeDirectory(void);
+@interface NSURLSession (Files) - (NSURLSessionTask *)downloadTaskWithURL:(id)u completionHandler:(void (^)(id, id, NSError *))h; @end
+@interface NSFileManager : NSObject + (id)defaultManager; - (BOOL)fileExistsAtPath:(id)p; - (BOOL)removeItemAtPath:(id)p error:(id *)e; - (BOOL)moveItemAtURL:(id)a toURL:(id)b error:(id *)e; @end
+extern id NSHomeDirectory(void); extern void AudioServicesPlaySystemSound(unsigned); extern void *malloc(unsigned long); extern void free(void *); extern double sin(double), cos(double);
+extern int wh_load(const char *), wh_fast(void), wh_threads; extern volatile int wh_ane_failed;
+@interface NSNumber (Long) + (id)numberWithLong:(long)n; - (long)longValue; @end
+@interface MLModelConfiguration : NSObject - (void)setComputeUnits:(long)u; @end
+@interface MLMultiArray : NSObject - (id)initWithShape:(id)s dataType:(long)t error:(id *)e; - (void *)dataPointer; - (NSArray *)strides; - (NSArray *)shape; - (long)dataType; @end
+@interface MLFeatureValue : NSObject - (MLMultiArray *)multiArrayValue; @end
+@interface MLDictionaryFeatureProvider : NSObject - (id)initWithDictionary:(id)d error:(id *)e; - (MLFeatureValue *)featureValueForName:(id)n; @end
+@interface MLModel : NSObject + (id)modelWithContentsOfURL:(id)u configuration:(id)c error:(id *)e; - (MLDictionaryFeatureProvider *)predictionFromFeatures:(id)f error:(id *)e; @end
+extern void *memcpy(void *, const void *, unsigned long); extern float wh_text(const float *, int, const char *, char *, int); extern int pc_simple(const char *);
 extern int UIApplicationMain(int, char **, id, id);
 typedef struct dispatch_queue_s *queue_t; extern struct dispatch_queue_s _dispatch_main_q;
 extern void dispatch_async(queue_t, void (^)(void)); extern void dispatch_after(unsigned long, queue_t, void (^)(void)); extern unsigned long dispatch_time(unsigned long, long);
@@ -108,6 +118,9 @@ extern id dispatch_semaphore_create(long); extern long dispatch_semaphore_wait(i
 @property(atomic, strong) SFSpeechAudioBufferRecognitionRequest *request;
 - (void)got:(NSString *)line; - (void)linked:(BOOL)on; - (id)think:(NSString *)path note:(NSString *)n; - (id)jpeg:(NSString *)path; - (id)post:(NSString *)body to:(NSString *)to; - (id)waitAnswer; - (void)say:(NSString *)s;
 @end
+#define RING 1536000  // the last 32 seconds or more of sound, kept only in memory
+static float ring[RING]; static volatile long wrote; static volatile double hz = 48000;
+#define MODEL @"Documents/ggml-small.en-q5_1.bin"
 static HeyPhone *app; static char token[33]; static volatile int peer = -1; static volatile float loudness;  // 0 means iOS is blocking the microphone
 
 static BOOL readLine(int s, char *b, int n) {  // one line; false when closed or too long
@@ -160,7 +173,37 @@ static char *host(int kind, const char *a, const char *b) {  // called by the br
   }
 }
 
+// Whisper's listening half on the Neural Engine. whisper.cpp calls these three.
+static MLModel *ane; static double aneTime;
+void *whisper_coreml_init(const char *p) { return ane ? (void *)1 : 0; }
+void whisper_coreml_free(void *c) {}
+void whisper_coreml_encode(const void *c, long frames, long bands, float *mel, float *out) { @autoreleasepool {
+  double t = CFAbsoluteTimeGetCurrent(); wh_ane_failed = 1;
+  NSMutableArray *shape = [NSMutableArray array]; [shape addObject:[NSNumber numberWithLong:1]]; [shape addObject:[NSNumber numberWithLong:bands]]; [shape addObject:[NSNumber numberWithLong:3000]];
+  MLMultiArray *in = [[MLMultiArray alloc] initWithShape:shape dataType:65568 error:0]; float *x = [in dataPointer]; if (!x || frames > 3000) return;
+  float low = mel[0]; for (long i = 0; i < frames * bands; i++) if (mel[i] < low) low = mel[i];  // silence, for the rest of its fixed 30 seconds
+  for (long b = 0; b < bands; b++) for (long i = 0; i < 3000; i++) x[b * 3000 + i] = i < frames ? mel[b * frames + i] : low;
+  id give = [[MLDictionaryFeatureProvider alloc] initWithDictionary:[NSDictionary dictionaryWithObject:in forKey:@"logmel_data"] error:0];
+  MLMultiArray *got = [[[ane predictionFromFeatures:give error:0] featureValueForName:@"output"] multiArrayValue]; const float *y = [got dataPointer]; NSArray *sh = [got shape], *st = [got strides];
+  if (!y || [got dataType] != 65568 || [sh count] != 3 || [[st objectAtIndex:2] longValue] != 1) return;
+  long rows = [[sh objectAtIndex:1] longValue], wide = [[sh objectAtIndex:2] longValue], skip = [[st objectAtIndex:1] longValue];
+  if (rows < frames / 2) return;
+  for (long r = 0; r < frames / 2; r++) memcpy(out + r * wide, y + r * skip, wide * 4);
+  wh_ane_failed = 0; aneTime = CFAbsoluteTimeGetCurrent() - t; } }
+
+// The words in a stretch of the ring, from Whisper on this phone. nil when it heard none.
+static NSString *transcribe(long from, long to) {
+  if (to - from > hz * 28) from = to - hz * 28; if (from < 0) from = 0;
+  double step = hz / 16000; int n = (to - from) / step, half = step * 8; if (n < 1600 || half < 1 || half > 60) return nil;
+  float *x = malloc(n * 4ul), k[121], sum = 0; char out[1200];
+  for (int j = -half; j <= half; j++) { double t = 3.14159265358979 * j / step; sum += k[j + half] = (j ? sin(t) / t : 1) * (.5 + .5 * cos(3.14159265358979 * j / (half + 1))); }  // removes what 16 kHz can't hold
+  for (int i = 0; i < n; i++) { long c = from + i * step; float y = 0; for (int j = -half; j <= half; j++) { long at = c + j; if (at >= 0 && at < to) y += ring[at % RING] * k[j + half]; } x[i] = y / sum; }
+  float none = wh_text(x, n, "Hey phone, open TikTok. Hey phone, swipe up. Hey phone, search on Instagram, YouTube, Snapchat, Spotify.", out, sizeof out); free(x);
+  return none < 0 || none > .6 || !out[0] ? nil : [NSString stringWithUTF8String:out];
+}
+
 @implementation HeyPhone {
+  id hearQ, names; NSString *better; int gen; BOOL whisper, due, muted; long since; UIButton *voiceButton;
   id brainQ, thoughtSem, answerSem; NSString *thought, *answer; volatile BOOL local, awaiting, running;
   UIWindow *window; UILabel *status; UITextView *log; UIButton *button;
   AVAudioEngine *engine; SFSpeechRecognizer *speech; SFSpeechRecognitionTask *task; AVSpeechSynthesizer *voice; NSTimer *quiet;
@@ -169,6 +212,21 @@ static char *host(int kind, const char *a, const char *b) {  // called by the br
 @synthesize request;
 - (void)note:(NSString *)s { [log setText:[NSString stringWithFormat:@"%@%@\n\n", [log text], s]]; [log scrollRangeToVisible:(Range){(long)[[log text] length] - 1, 1}]; }
 - (void)show { [status setText:!on ? @"Paused" : !link && !local ? @"Waiting for the laptop or the WireGuard tunnel" : busy ? @"Working… say “stop” to cancel" : @"Say “Hey phone…”"]; [button setTitle:on ? @"Pause" : @"Start listening" forState:0]; }
+- (void)hush:(BOOL)y { muted = y; [voiceButton setTitle:y ? @"Voice replies: off" : @"Voice replies: on" forState:0]; if (y) [voice stopSpeakingAtBoundary:0]; [y ? @"off" : @"on" writeToFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/voice.txt"] atomically:YES encoding:UTF8 error:0]; }
+- (void)voiceTapped { [self hush:!muted]; }
+- (void)loadWhisper {  // get the speech model once, then keep it ready
+  NSString *p = [NSHomeDirectory() stringByAppendingPathComponent:MODEL];
+  if ([[NSFileManager defaultManager] fileExistsAtPath:p]) { ON(hearQ, ^{
+      int ok = wh_load([p UTF8String]); if (!ok) [[NSFileManager defaultManager] removeItemAtPath:p error:0];
+      MAIN(^{ self->whisper = ok; [self note:ok ? @"Whisper is ready." : @"The Whisper file was damaged. Reopen the app to download it again."]; });
+      if (ok) dispatch_async(dispatch_get_global_queue(0, 0), ^{  // the first time, iOS needs a while to prepare the Neural Engine model
+        MLModelConfiguration *c = [MLModelConfiguration new]; [c setComputeUnits:3]; NSError *e = nil;  // processor and Neural Engine: background apps may not use the graphics chip
+        ane = [MLModel modelWithContentsOfURL:[NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ggml-small.en-encoder.mlmodelc"]] configuration:c error:&e];
+        BOOL y = ane && wh_fast(); MAIN(^{ [self note:y ? @"Whisper now runs on the Neural Engine." : [NSString stringWithFormat:@"Whisper runs on the main processor: %@", [e localizedDescription]]]; }); }); }); return; }
+  [self note:@"Downloading Whisper for better hearing (190 MB)…"];
+  [[[NSURLSession sharedSession] downloadTaskWithURL:[NSURL URLWithString:@"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin"] completionHandler:^(id at, id r, NSError *e) {
+    BOOL ok = at && [[NSFileManager defaultManager] moveItemAtURL:at toURL:[NSURL fileURLWithPath:p] error:0]; MAIN(^{ if (ok) [self loadWhisper]; else [self note:@"Whisper did not download. Using Apple's speech for now."]; }); }] resume];
+}
 - (void)linked:(BOOL)y { MAIN(^{ self->link = y; if (!self->running) self->busy = NO; if (!y) dispatch_semaphore_signal(self->thoughtSem); [self show]; }); }
 - (void)tell:(NSString *)k value:(id)v {
   int c = peer; if (c < 0) { [self say:@"I'm not connected to the laptop."]; return; }
@@ -227,20 +285,25 @@ static char *host(int kind, const char *a, const char *b) {  // called by the br
     else pc_run([[home stringByAppendingPathComponent:@"Documents/pairing.plist"] UTF8String], [core UTF8String], r, 600);
     [self tell:@"core" value:[NSString stringWithFormat:@"%.3fs %s", CFAbsoluteTimeGetCurrent() - t, r]]; }); return; }
   if ([m objectForKey:@"probe"]) { dispatch_async(dispatch_get_global_queue(0, 0), ^{ char r[600]; pc_probe(r, 600); [self tell:@"probe" value:[NSString stringWithUTF8String:r]]; }); return; }
+  if ([m objectForKey:@"threads"]) { wh_threads = (int)[[m objectForKey:@"threads"] longValue]; return; }
+  if ([m objectForKey:@"whisper"]) {  // test: read a sound file of 16 kHz floats
+    NSString *f = [NSHomeDirectory() stringByAppendingPathComponent:[m objectForKey:@"whisper"]];
+    ON(hearQ, ^{ NSData *d = [NSData dataWithContentsOfFile:f]; char o[1200]; double t = CFAbsoluteTimeGetCurrent(); aneTime = 0; float none = wh_text([d bytes], (int)([d length] / 4), "Hey phone, open TikTok. Hey phone, swipe up. Hey phone, search on Instagram, YouTube, Snapchat, Spotify.", o, sizeof o);
+      [self tell:@"whisper" value:[NSString stringWithFormat:@"%.2fs (Neural Engine %.2fs) none=%.2f %s", CFAbsoluteTimeGetCurrent() - t, aneTime, none, o]]; }); return; }
   if ([m objectForKey:@"mic"]) { [self tell:@"mic" value:[NSString stringWithFormat:@"%.6f", loudness]]; return; }
   if (peer >= 0 && (s || done)) [self tell:@"log" value:s ? s : t ? t : @""];
   MAIN(^{
     if (t) [self note:[NSString stringWithFormat:@"· %@", t]];
     if (done || ask) self->busy = NO;
-    if (ask || done) self->openUntil = CFAbsoluteTimeGetCurrent() + 20;  // follow-ups need no wake phrase
-    if (s) [self say:s];
+    if (ask) self->openUntil = CFAbsoluteTimeGetCurrent() + 45;  // only an answer needs no wake phrase: a video playing nearby talks too
+    if (s) { if (self->muted && !ask) [self note:s]; else [self say:s]; }
     [self show];
   });
 }
 - (void)say:(NSString *)s {
   [self note:s]; talking = YES; [self endRound]; [voice speakUtterance:[AVSpeechUtterance speechUtteranceWithString:s]];
 }
-- (void)speechSynthesizer:(id)v didFinishSpeechUtterance:(id)u { MAIN(^{ self->talking = NO; if (self->openUntil > 0) self->openUntil = CFAbsoluteTimeGetCurrent() + 10; [self beginRound]; }); }
+- (void)speechSynthesizer:(id)v didFinishSpeechUtterance:(id)u { MAIN(^{ self->talking = NO; if (self->openUntil > 0) self->openUntil = CFAbsoluteTimeGetCurrent() + (self->awaiting ? 45 : 10); [self beginRound]; }); }
 - (void)speechSynthesizer:(id)v didCancelSpeechUtterance:(id)u { [self speechSynthesizer:v didFinishSpeechUtterance:u]; }
 
 - (NSString *)command:(NSString *)text woke:(BOOL *)woken {  // the words meant for us, or nil: those stay on the phone
@@ -254,32 +317,50 @@ static char *host(int kind, const char *a, const char *b) {  // called by the br
 - (void)hearing:(NSString *)text {  // still talking: let the brain get ahead, and wait less once there is a command
   BOOL woke; NSString *cmd = [self command:text woke:&woke];
   if (cmd && !busy && !awaiting) { if (local) ON(brainQ, ^{ @autoreleasepool { pc_partial([cmd UTF8String]); } }); else if (peer >= 0) [self tell:@"partial" value:cmd]; }
-  [quiet invalidate]; quiet = [NSTimer scheduledTimerWithTimeInterval:[cmd length] ? .5 : 1.2 target:self selector:@selector(silence:) userInfo:nil repeats:NO];
+  gen++; better = nil; due = NO; [quiet invalidate];
+  BOOL plain = !whisper || busy || awaiting || ![cmd length] || pc_simple([cmd UTF8String]);  // short and certain: no need to wait or listen twice
+  quiet = [NSTimer scheduledTimerWithTimeInterval:![cmd length] ? 1.2 : busy || awaiting ? .5 : plain ? .7 : .5 target:self selector:plain ? @selector(silence:) : @selector(paused:) userInfo:nil repeats:NO];
+}
+- (void)paused:(id)t {  // Whisper starts at the first pause, so its text is ready once the user is really finished
+  int mine = gen; long from = since, to = wrote; ON(hearQ, ^{ if (mine != self->gen) return; NSString *s = transcribe(from, to); MAIN(^{ if (mine != self->gen) return; self->better = s ? s : self->partial; if (self->due) [self silence:nil]; }); });
+  NSString *low = [partial lowercaseString]; BOOL more = NO; id open[] = {@" and", @" then", @" the", @" to", @" my", @" of", @" with", @" for", @" that", @" on", @" in", @" a", @" from", @" add", @" using", @" um", @" uh"};
+  for (int i = 0; i < 17; i++) if ([low hasSuffix:open[i]]) more = YES;  // nobody ends a request there
+  quiet = [NSTimer scheduledTimerWithTimeInterval:more ? 2.2 : .8 target:self selector:@selector(waited:) userInfo:nil repeats:NO];
+}
+- (void)waited:(id)t {
+  if (better) { [self silence:nil]; return; }
+  due = YES; quiet = [NSTimer scheduledTimerWithTimeInterval:4 target:self selector:@selector(silence:) userInfo:nil repeats:NO];  // never wait on Whisper for long
 }
 - (void)heard:(NSString *)text {
   BOOL woke; NSString *cmd = [self command:text woke:&woke], *low = [cmd lowercaseString];
   if (!cmd) return;
+  id off[] = {@"voice off", @"turn your voice off", @"turn off your voice", @"turn the voice off", @"turn off the voice", @"turn off voice replies", @"mute yourself", @"stop talking", @"be quiet"}, back[] = {@"voice on", @"turn your voice on", @"turn on your voice", @"turn the voice on", @"turn on the voice", @"turn on voice replies", @"unmute yourself", @"start talking", @"talk to me"};
+  if (!awaiting) for (int i = 0; i < 9; i++) { if ([low isEqualToString:off[i]]) { [self hush:YES]; openUntil = 0; return; } if ([low isEqualToString:back[i]]) { [self hush:NO]; openUntil = 0; [self say:@"Voice on."]; return; } }
   if (busy) {
     if (woke || [low isEqualToString:@"stop"] || [low isEqualToString:@"cancel"]) { if ([low isEqualToString:@"stop"] || [low isEqualToString:@"cancel"]) [self cancel]; }
     return;
   }
-  if (![cmd length]) { openUntil = CFAbsoluteTimeGetCurrent() + 10; [self say:@"Yes?"]; return; }
+  if (![cmd length]) { openUntil = CFAbsoluteTimeGetCurrent() + 10; if (muted) AudioServicesPlaySystemSound(1113); else [self say:@"Yes?"]; return; }
   [self note:[NSString stringWithFormat:@"You: %@", cmd]]; openUntil = 0;
   if (awaiting) { if ([low isEqualToString:@"stop"] || [low isEqualToString:@"cancel"]) [self cancel]; else { answer = cmd; dispatch_semaphore_signal(answerSem); } busy = YES; [self show]; return; }
   busy = local || peer >= 0; [self show]; if (local) [self run:cmd]; else [self tell:@"heard" value:cmd];
 }
-- (void)endRound { round++; [quiet invalidate]; quiet = nil; [task cancel]; task = nil; [self.request endAudio]; self.request = nil; partial = nil; }
-- (void)silence:(id)t { NSString *s = partial; [self endRound]; if ([s length]) [self heard:s]; if (!talking) [self beginRound]; }
+- (void)endRound { round++; gen++; due = NO; better = nil; [quiet invalidate]; quiet = nil; [task cancel]; task = nil; [self.request endAudio]; self.request = nil; partial = nil; }
+- (void)silence:(id)t {
+  NSString *s = partial; BOOL a = NO, b = NO; [self command:s woke:&a]; if (better) { [self command:better woke:&b]; if (b || !a) s = better; }  // Whisper's words, unless it lost the wake phrase
+  [self endRound]; if ([s length]) [self heard:s]; if (!talking) [self beginRound]; }
 - (void)beginRound {
   if (!on || talking) return;
-  [self endRound]; int mine = round;
+  [self endRound]; int mine = round; long began = wrote; since = began;
   SFSpeechAudioBufferRecognitionRequest *r = [SFSpeechAudioBufferRecognitionRequest new];
   [r setShouldReportPartialResults:YES]; [r setRequiresOnDeviceRecognition:YES];  // speech never leaves the phone
+  if (names) [r setContextualStrings:names];
   self.request = r;
   task = [speech recognitionTaskWithRequest:r resultHandler:^(SFSpeechRecognitionResult *res, NSError *err) {
     NSString *t = [[res bestTranscription] formattedString]; BOOL end = [res isFinal] || err;
     MAIN(^{
       if (mine != self->round) return;
+      if ([t length] && !self->partial) { long lead = wrote - (long)(hz * 3); self->since = lead > began ? lead : began; }  // the first words were said just before this
       if ([t length] && ![t isEqualToString:self->partial]) { self->partial = t; [self hearing:t]; }
       if (end) dispatch_after(dispatch_time(0, 400000000), &_dispatch_main_q, ^{ if (mine == self->round) [self silence:nil]; });
     });
@@ -295,6 +376,7 @@ static char *host(int kind, const char *a, const char *b) {  // called by the br
   [in installTapOnBus:0 bufferSize:1024 format:f block:^(id b, id w) {
     const float *x = [(AVAudioPCMBuffer *)b floatChannelData][0]; unsigned n = [(AVAudioPCMBuffer *)b frameLength]; float top = 0;
     for (unsigned i = 0; x && i < n; i++) { float y = x[i] < 0 ? -x[i] : x[i]; if (y > top) top = y; }
+    hz = [f sampleRate]; long at = wrote; for (unsigned i = 0; x && i < n; i++) ring[(at + i) % RING] = x[i]; wrote = at + n;
     loudness = top; [me.request appendAudioPCMBuffer:b]; }];
   [engine prepare]; e = nil;
   if (![engine startAndReturnError:&e]) { on = NO; [self note:[NSString stringWithFormat:@"Microphone: %@", [e localizedDescription]]]; [self show]; return; }
@@ -323,8 +405,13 @@ static char *host(int kind, const char *a, const char *b) {  // called by the br
   id ink = [UIColor colorWithRed:.95 green:.96 blue:.98 alpha:1], bg = [UIColor colorWithRed:.04 green:.05 blue:.08 alpha:1], blue = [UIColor colorWithRed:.16 green:.42 blue:.95 alpha:1];
   window = [[UIWindow alloc] initWithFrame:r]; UIViewController *vc = [UIViewController new]; [window setRootViewController:vc]; UIView *v = [vc view]; [v setBackgroundColor:bg];
   status = [[UILabel alloc] initWithFrame:(Rect){24, 80, r.w - 48, 80}]; [status setNumberOfLines:2]; [status setTextAlignment:1]; [status setTextColor:ink]; [status setFont:[UIFont systemFontOfSize:26 weight:.3]]; [v addSubview:status];
-  log = [[UITextView alloc] initWithFrame:(Rect){20, 180, r.w - 40, r.h - 330}]; [log setEditable:NO]; [log setBackgroundColor:bg]; [log setTextColor:ink]; [log setFont:[UIFont systemFontOfSize:17 weight:0]]; [log setText:@""]; [v addSubview:log];
+  log = [[UITextView alloc] initWithFrame:(Rect){20, 180, r.w - 40, r.h - 390}]; [log setEditable:NO]; [log setBackgroundColor:bg]; [log setTextColor:ink]; [log setFont:[UIFont systemFontOfSize:17 weight:0]]; [log setText:@""]; [v addSubview:log];
   button = [UIButton buttonWithType:0]; [button setFrame:(Rect){40, r.h - 130, r.w - 80, 60}]; [button setBackgroundColor:blue]; [button setTitleColor:ink forState:0]; [[button titleLabel] setFont:[UIFont systemFontOfSize:20 weight:.3]]; [[button layer] setCornerRadius:18]; [button addTarget:self action:@selector(toggle) forControlEvents:1 << 6]; [v addSubview:button];
+  voiceButton = [UIButton buttonWithType:0]; [voiceButton setFrame:(Rect){40, r.h - 195, r.w - 80, 50}]; [voiceButton setTitleColor:ink forState:0]; [[voiceButton titleLabel] setFont:[UIFont systemFontOfSize:18 weight:.2]]; [voiceButton addTarget:self action:@selector(voiceTapped) forControlEvents:1 << 6]; [v addSubview:voiceButton];
+  [self hush:[[NSString stringWithContentsOfFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/voice.txt"] encoding:UTF8 error:0] isEqualToString:@"off"]];
+  NSData *list = [NSData dataWithContentsOfFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/apps.json"]]; NSArray *all = list ? [[NSJSONSerialization JSONObjectWithData:list options:0 error:0] allKeys] : nil;
+  NSMutableArray *hints = [NSMutableArray array]; [hints addObject:@"Hey phone"]; for (NSUInteger i = 0; i < [all count] && i < 95; i++) [hints addObject:[all objectAtIndex:i]]; names = hints;  // Apple's recogniser expects these words
+  hearQ = dispatch_queue_create("hear", nil); [self loadWhisper];
   speech = [SFSpeechRecognizer new]; voice = [AVSpeechSynthesizer new]; [voice setDelegate:self];
   id c = [NSNotificationCenter defaultCenter]; [c addObserver:self selector:@selector(audioChanged:) name:@"AVAudioEngineConfigurationChangeNotification" object:nil]; [c addObserver:self selector:@selector(audioChanged:) name:@"AVAudioSessionInterruptionNotification" object:nil];
   brainQ = dispatch_queue_create("brain", nil); thoughtSem = dispatch_semaphore_create(0); answerSem = dispatch_semaphore_create(0);
