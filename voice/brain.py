@@ -231,7 +231,20 @@ async def find_token(rsd):
 
 
 async def session(typed=None):
-    async with UserspaceRsdTunnel(remotepairing=True) as rsd, IndigoHIDService(rsd) as hid, ScreenCaptureService(rsd) as cap, AppServiceService(rsd) as apps:
+    async with UserspaceRsdTunnel(remotepairing=True) as rsd:
+        while not typed:  # with the app closed, a knock every 5 s costs almost nothing; everything below does not
+            try:
+                c = await rsd.create_service_connection(PORT)
+                try: await asyncio.wait_for(c.reader.read(1), .7)  # a closed app hangs up at once; an open one waits for our key
+                except asyncio.TimeoutError: break
+                finally: c.writer.close()
+            except ConnectionResetError: pass
+            await asyncio.sleep(5)
+        await serve(rsd, typed)
+
+
+async def serve(rsd, typed):
+    async with IndigoHIDService(rsd) as hid, ScreenCaptureService(rsd) as cap, AppServiceService(rsd) as apps:
         names = {}
         for a in await apps.list_apps():
             b, n = a.get("bundleIdentifier"), a.get("name")
@@ -281,7 +294,7 @@ async def session(typed=None):
                         t = time.monotonic()
                         try: raw = await mind.think(note, base64.b64decode(jpg))
                         except Exception as e: raw = ""; log("AI failed:", type(e).__name__, e)
-                        log(f"AI for the phone {time.monotonic() - t:.2f}s", raw[:200]); await tell({"thought": raw})
+                        log("asked:", note.split("\n")[0][:160]); log(f"AI for the phone {time.monotonic() - t:.2f}s", raw[:200]); await tell({"thought": raw})
                     thinking = asyncio.create_task(think(*m["think"]))
                 elif "log" in m: log("phone:", m["log"][:200])
                 elif "partial" in m:

@@ -20,16 +20,18 @@ fn shape() -> Value {
     let text = || json!({"type": "string"});
     let one = |k: &str, v: Value| json!({"type": "object", "properties": {k: v, "risky": text(), "icon": text()}, "required": [k], "additionalProperties": false});
     let acts = [one("open", text()), one("tap", json!({"anyOf": [text(), {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}]})), one("type", text()), one("key", json!({"enum": ["enter", "backspace"]})),
-        one("swipe", json!({"enum": ["up", "down", "left", "right"]})), one("home", json!({"type": "integer"})), one("back", json!({"type": "integer"})), one("wait", json!({"type": "number"})), one("collect", text()), one("pick", json!({"type": "array", "items": text()})),
+        one("swipe", json!({"enum": ["up", "down", "left", "right"]})), one("home", json!({"type": "integer"})), one("back", json!({"type": "integer"})), one("wait", json!({"type": "number"})), one("hold", json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2})), one("collect", text()), one("pick", json!({"type": "array", "items": text()})),
         json!({"type": "object", "properties": {"search": text(), "on": {"enum": ["youtube", "web"]}}, "required": ["search", "on"], "additionalProperties": false})];
-    json!({"type": "json_schema", "json_schema": {"name": "plan", "schema": {"type": "object", "properties": {"look": {"type": "integer"}, "do": {"type": "array", "items": {"anyOf": acts}, "maxItems": 6}, "say": text(), "ask": text(), "done": {"type": "boolean"}}, "required": ["do", "done"], "additionalProperties": false}}})
+    json!({"type": "json_schema", "json_schema": {"name": "plan", "schema": {"type": "object", "properties": {"look": {"type": "integer"}, "do": {"type": "array", "items": {"anyOf": acts}, "maxItems": 6}, "say": text(), "ask": text(), "learn": text(), "done": {"type": "boolean"}}, "required": ["do", "done"], "additionalProperties": false}}})
 }
 
 /// Small models copy "text [x,y]" into labels, use a 0 to 1000 scale, or put "say" among the actions.
 fn tidy(reply: &str) -> Option<Value> {
     let mut v: Value = serde_json::from_str(reply.get(reply.find('{')?..=reply.rfind('}')?)?).ok()?;
-    if v.get("do").is_none() && v["look"].is_null() { // a service that ignores the format: rescue a stray action, and never call it finished
-        let stray = ["open", "tap", "type", "key", "swipe", "home", "back"].iter().find(|k| !v[**k].is_null()).copied();
+    const ACTS: [&str; 10] = ["open", "tap", "type", "key", "swipe", "home", "back", "hold", "collect", "pick"];
+    let nothing = v.get("do").is_none() || v["do"].as_array().is_some_and(Vec::is_empty) && ACTS.iter().any(|k| !v[*k].is_null());
+    if nothing && v["look"].is_null() { // a service that ignores the format: rescue a stray action, and never call it finished
+        let stray = ACTS.iter().find(|k| !v[**k].is_null()).copied();
         let a = stray.map(|k| json!({k: v[k].clone(), "icon": v["icon"].clone(), "risky": v["risky"].clone()}));
         if a.is_some() || v["say"].is_null() { v["done"] = json!(false); }
         v["do"] = json!(a.into_iter().collect::<Vec<_>>());
@@ -68,7 +70,7 @@ pub fn think(services: &[[String; 3]], names: &[String], note: &str, words: &[Wo
     let screen: String = words.iter().filter(|w| w.2 > 0.055).map(|w| format!("\n{:.2},{:.3} {}", w.1, w.2, w.0)).collect();
     let screen = if switches { format!("{screen}\nSwitches on this screen that are ON: {}\nSwitches on this screen that are OFF: {}", list(&on), list(&off)) } else { screen };
     let text = match past.first() { // it must never lose sight of the request
-        Some((asked, _)) => format!("{note}{hint}\n(The request: {asked})\nScreen:{screen}"),
+        Some((asked, _)) => format!("{note}{hint}\n(The request: {})\nScreen:{screen}", asked.lines().next().unwrap_or("")),
         None => format!("{note}\nScreen:{screen}"),
     };
     let mut messages = vec![json!({"role": "system", "content": format!("{PROMPT}{MORE}{}", if first { format!("\nInstalled apps: {}", names.join(", ")) } else { String::new() })})];
@@ -100,7 +102,7 @@ pub fn think(services: &[[String; 3]], names: &[String], note: &str, words: &[Wo
             let opened = past.iter().rev().find_map(|p| serde_json::from_str::<Value>(&p.1).ok()?["do"].as_array()?.iter().rev().find_map(|a| a["open"].as_str().map(key)));
             let stuck = plan["done"] != true && (same || circling || opened.is_some_and(|o| plan["do"].as_array().is_some_and(|d| d.iter().any(|a| a["tap"].as_str().is_some_and(|t| key(t) == o)))));
             // Nor can the text show what is on, off or selected, whatever the AI claims.
-            let claim = plan["done"] == true && !switches && !words.iter().any(|w| w.0.ends_with(" (selected)")) && STATE.is_match(&format!("{} {}", past.first().map(|p| p.0.as_str()).unwrap_or(note), plan["say"].as_str().unwrap_or("")));
+            let claim = plan["done"] == true && !switches && !words.iter().any(|w| w.0.ends_with(" (selected)")) && STATE.is_match(&format!("{} {}", past.first().map(|p| p.0.as_str()).unwrap_or(note).lines().next().unwrap_or(""), plan["say"].as_str().unwrap_or("")));
             let picks = plan["do"].as_array().is_some_and(|d| d.iter().any(|a| !a["pick"].is_null())); // chosen from the list, not from the screen
             if !look && !picks && !listed && (guess || stuck || claim || !plan["look"].is_null()) && let Some(p) = picture() {
                 look = true; // and the next service gets the picture too, if this one fails
@@ -123,6 +125,7 @@ mod tests {
         let v = tidy(r#"{"do":[{"tap":"Display & Brightness [0.36,0.743]"},{"tap":[891,938]},{"tap":[0.5,0.2]},{"tap":"Seat [A]"},{"tap":"0.20,0.090 YouTube"},{"type":"text","text":"yo"},{"say":"Hi"}],"done":true}"#).unwrap();
         assert_eq!(v, json!({"do": [{"tap": "Display & Brightness"}, {"tap": [0.891, 0.938]}, {"tap": [0.5, 0.2]}, {"tap": "Seat [A]"}, {"tap": "YouTube"}, {"type": "yo", "text": "yo"}], "done": true, "say": "Hi"}));
         assert_eq!(tidy(r#"{"do":[{"tap":"Photo"},{"look":1}],"done":false}"#).unwrap(), json!({"do": [], "done": false, "look": 1}));
+        let v = tidy(r#"{"do":[],"done":true,"hold":[0.5,0.4]}"#).unwrap(); assert_eq!((&v["do"][0]["hold"], &v["done"]), (&json!([0.5, 0.4]), &json!(false)));
         let v = tidy(r#"{"done":true,"tap":[891,940]}"#).unwrap(); assert_eq!((&v["do"][0]["tap"], &v["done"]), (&json!([0.891, 0.94]), &json!(false)));
     }
     #[test] fn openrouter_without_credit_falls_back_and_says_so() {

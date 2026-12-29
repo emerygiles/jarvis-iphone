@@ -1,5 +1,5 @@
 //! Turns the user's words into actions. Simple commands never need the AI; risky ones need a spoken yes.
-use crate::lists::{self, Map};
+use crate::lists::{self, Map}; use crate::user;
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -14,9 +14,9 @@ pub trait Host: Sync {
     fn think(&self, picture: &str, note: &str) -> Result<String, String>;
     fn tell(&self, message: Value);
     fn answer(&self) -> String;
-    /// The map of known screens, kept between runs.
-    fn load(&self) -> String { String::new() }
-    fn save(&self, _: &str) {}
+    /// What is kept between runs: map.json (known screens) and user.json (what it learned about the user).
+    fn load(&self, _: &str) -> String { String::new() }
+    fn save(&self, _: &str, _: &str) {}
     fn pause(&self, s: f64) { std::thread::sleep(Duration::from_secs_f64(s)) }
 }
 pub static STOP: AtomicBool = AtomicBool::new(false);
@@ -150,6 +150,10 @@ pub fn act(h: &dyn Host, a: &Value, at: Option<&(f64, f64, Vec<String>)>) -> Res
         if b.to_lowercase().contains("livecontainer") { return Err("LiveContainer hosts this assistant and must stay open".into()); }
         return h.act(&format!("open {b}"));
     }
+    if let [x, y] = a["hold"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>()[..] { // press and hold: a drag that goes nowhere
+        if ![x, y].iter().all(|v| (0.0..=1.0).contains(v)) { return Err("hold needs a place from 0 to 1".into()); }
+        return h.act(&format!("drag {x} {y} {x} {y} 0.9"));
+    }
     if let Some((x, y, _)) = at { return h.act(&format!("tap {x:.4} {y:.4}")); }
     if let Some(t) = a["type"].as_str() {
         for c in t.chars() {
@@ -238,6 +242,8 @@ fn quick(h: &dyn Host, text: &str, apps: &HashMap<String, String>) -> Result<Opt
 
 pub fn command(h: &dyn Host, text: &str, apps: &HashMap<String, String>) {
     STOP.store(false, SeqCst);
+    if user::FORGET.is_match(&text.trim().trim_matches(|c| " .!?".contains(c)).to_lowercase().replace('\u{2019}', "'")) { h.save("user.json", ""); return h.tell(json!({"say": "Done. I forgot what I learned about you.", "done": 1})); }
+    let mut known = user::read(&h.load("user.json")); user::asked(&mut known, text, user::hour()); h.save("user.json", &known.to_string());
     let end = match quick(h, text, apps) {
         Ok(None) => json!({"status": "Done", "done": 1}),
         Ok(Some(rest)) => match carry_out(h, &rest) { Ok(say) => json!({"say": say, "done": 1}), Err(e) => { h.tell(json!({"status": e})); json!({"say": "Something went wrong, so I stopped.", "done": 1}) } },
@@ -248,9 +254,10 @@ pub fn command(h: &dyn Host, text: &str, apps: &HashMap<String, String>) {
 
 fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
     let (mut note, mut typed, mut retried, mut searching, mut fresh, mut doubted, mut failed) = (format!("User says: {request}"), false, false, false, false, false, false);
-    let mut map = Map::read(&h.load()); let mut list: Vec<String> = vec![]; // the rows read last, by number
+    let mut map = Map::read(&h.load("map.json")); let mut known = user::read(&h.load("user.json")); let mut list: Vec<String> = vec![]; // the rows read last, by number
     // Done before? Walk there without the AI, then let it read or finish from that screen.
-    if map.walk(h, request)? { note = format!("User says: {request}\n(Already on the right page: answer or finish from here.)"); } else { map.forget(request); }
+    if map.walk(h, request)? { note += "\n(Already on the right page: answer or finish from here.)"; } else { map.forget(request); }
+    note += &user::about(&known);
     let mut last: Option<(Vec<Word>, Vec<Value>)> = None; // the step before, kept once its result is seen
     'step: for _ in 0..25 {
         if STOP.load(SeqCst) { return Ok(String::new()); }
@@ -273,6 +280,7 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
         if let Some((from, did)) = last.take() && !stayed(&from, &words) { map.learn(&from, &did, &words); }
         let plan: Value = match (raw.find('{'), raw.rfind('}')) { (Some(a), Some(b)) if a < b => serde_json::from_str(&raw[a..=b]).unwrap_or(Value::Null), _ => Value::Null };
         if !plan.is_object() { note = "That was not one JSON object. Try again.".into(); continue; }
+        if plan["learn"].as_str().is_some_and(|f| user::learn(&mut known, f)) { h.save("user.json", &known.to_string()); h.tell(json!({"status": format!("Learned: {}", plan["learn"].as_str().unwrap_or(""))})); }
         let same = words.iter().filter(|w| first.iter().any(|f| f.0 == w.0)).count();
         if !retried && same * 3 < words.len().max(first.len()) { note = "The screen was still loading, so nothing was done. Here it is now.".into(); retried = true; continue; }
         retried = false; note = "Those actions ran, but may not have worked. Here is the screen now.".into();
@@ -330,7 +338,7 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
             h.pause(if changed { 0.3 } else { 0.0 }); h.act("shot 1")?; let now = h.words("1")?;
             if let Some((from, did)) = last.take() && !stayed(&from, &now) { map.learn(&from, &did, &now); }
             if !asked && !typed { map.goal(request, &now); }
-            h.save(&map.text()); return Ok(if say.is_empty() { "Done.".into() } else { say.into() });
+            h.save("map.json", &map.text()); return Ok(if say.is_empty() { "Done.".into() } else { say.into() });
         }
         if !say.is_empty() { h.tell(json!({"status": say})); }
         if changed { h.pause(0.35); }

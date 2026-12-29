@@ -108,6 +108,7 @@ extern int pthread_create(void **, const void *, void *(*)(void *), void *); ext
 extern void arc4random_buf(void *, unsigned long); extern int snprintf(char *, unsigned long, const char *, ...); extern int strcmp(const char *, const char *);
 extern int pc_tunnel_start(const unsigned char *, const unsigned char *, unsigned short); extern void pc_probe(char *, unsigned long); extern void pc_run(const char *, const char *, char *, unsigned long);
 extern queue_t dispatch_get_global_queue(long, unsigned long);
+extern int usleep(unsigned);
 extern void pc_host(const char *, const char *, char *(*)(int, const char *, const char *)); extern int pc_ready(void); extern void pc_partial(const char *), pc_command(const char *), pc_stop(void);
 extern id dispatch_semaphore_create(long); extern long dispatch_semaphore_wait(id, unsigned long), dispatch_semaphore_signal(id); extern id dispatch_queue_create(const char *, id); extern char *strdup(const char *);
 #define ON(q, ...) dispatch_async((__bridge queue_t)(q), __VA_ARGS__)
@@ -198,7 +199,7 @@ static NSString *transcribe(long from, long to) {
   float *x = malloc(n * 4ul), k[121], sum = 0; char out[1200];
   for (int j = -half; j <= half; j++) { double t = 3.14159265358979 * j / step; sum += k[j + half] = (j ? sin(t) / t : 1) * (.5 + .5 * cos(3.14159265358979 * j / (half + 1))); }  // removes what 16 kHz can't hold
   for (int i = 0; i < n; i++) { long c = from + i * step; float y = 0; for (int j = -half; j <= half; j++) { long at = c + j; if (at >= 0 && at < to) y += ring[at % RING] * k[j + half]; } x[i] = y / sum; }
-  float none = wh_text(x, n, "Jarvis, open TikTok. Jarvis, swipe up. Hey Jarvis, search on Instagram, YouTube, Snapchat, Spotify.", out, sizeof out); free(x);
+  float none = wh_text(x, n, "Jarvis, open TikTok. Jarvis, make this video 2x speed. Hey Jarvis, search on Instagram, YouTube, Snapchat, Spotify.", out, sizeof out); free(x);
   return none < 0 || none > .6 || !out[0] ? nil : [NSString stringWithUTF8String:out];
 }
 
@@ -229,7 +230,7 @@ static NSString *transcribe(long from, long to) {
 }
 - (void)linked:(BOOL)y { MAIN(^{ self->link = y; if (!self->running) self->busy = NO; if (!y) dispatch_semaphore_signal(self->thoughtSem); [self show]; }); }
 - (void)tell:(NSString *)k value:(id)v {
-  int c = peer; if (c < 0) { [self say:@"I'm not connected to the laptop."]; return; }
+  int c = peer; if (c < 0) return;
   NSData *d = [NSJSONSerialization dataWithJSONObject:[NSDictionary dictionaryWithObject:v forKey:k] options:0 error:0];
   @synchronized(self) {
     const char *p = [d bytes]; NSUInteger n = [d length];
@@ -288,7 +289,7 @@ static NSString *transcribe(long from, long to) {
   if ([m objectForKey:@"threads"]) { wh_threads = (int)[[m objectForKey:@"threads"] longValue]; return; }
   if ([m objectForKey:@"whisper"]) {  // test: read a sound file of 16 kHz floats
     NSString *f = [NSHomeDirectory() stringByAppendingPathComponent:[m objectForKey:@"whisper"]];
-    ON(hearQ, ^{ NSData *d = [NSData dataWithContentsOfFile:f]; char o[1200]; double t = CFAbsoluteTimeGetCurrent(); aneTime = 0; float none = wh_text([d bytes], (int)([d length] / 4), "Jarvis, open TikTok. Jarvis, swipe up. Hey Jarvis, search on Instagram, YouTube, Snapchat, Spotify.", o, sizeof o);
+    ON(hearQ, ^{ NSData *d = [NSData dataWithContentsOfFile:f]; char o[1200]; double t = CFAbsoluteTimeGetCurrent(); aneTime = 0; float none = wh_text([d bytes], (int)([d length] / 4), "Jarvis, open TikTok. Jarvis, make this video 2x speed. Hey Jarvis, search on Instagram, YouTube, Snapchat, Spotify.", o, sizeof o);
       [self tell:@"whisper" value:[NSString stringWithFormat:@"%.2fs (Neural Engine %.2fs) none=%.2f %s", CFAbsoluteTimeGetCurrent() - t, aneTime, none, o]]; }); return; }
   if ([m objectForKey:@"mic"]) { [self tell:@"mic" value:[NSString stringWithFormat:@"%.6f", loudness]]; return; }
   if (peer >= 0 && (s || done)) [self tell:@"log" value:s ? s : t ? t : @""];
@@ -343,7 +344,14 @@ static NSString *transcribe(long from, long to) {
   if (![cmd length]) { openUntil = CFAbsoluteTimeGetCurrent() + 10; if (muted) AudioServicesPlaySystemSound(1113); else [self say:@"Yes?"]; return; }
   [self note:[NSString stringWithFormat:@"You: %@", cmd]]; openUntil = 0;
   if (awaiting) { if ([low isEqualToString:@"stop"] || [low isEqualToString:@"cancel"]) [self cancel]; else { answer = cmd; dispatch_semaphore_signal(answerSem); } busy = YES; [self show]; return; }
-  busy = local || peer >= 0; [self show]; if (local) [self run:cmd]; else [self tell:@"heard" value:cmd];
+  busy = YES; [self show];
+  if (local) { [self run:cmd]; return; }
+  if (peer >= 0) { [self tell:@"heard" value:cmd]; return; }
+  ON(brainQ, ^{  // the last check may be old: look again now, the tunnel can need a moment after opening the app
+    BOOL y = NO; for (int i = 0; i < 4 && !y; i++) { if (i) usleep(700000); y = pc_ready(); }
+    self->local = y;
+    MAIN(^{ if (y) { [self run:cmd]; return; } self->busy = NO; [self show]; [self say:@"I can't reach the phone's controls. Turn on the HeyPhone tunnel in WireGuard."]; });
+  });
 }
 - (void)endRound { round++; gen++; due = NO; better = nil; [quiet invalidate]; quiet = nil; [task cancel]; task = nil; [self.request endAudio]; self.request = nil; partial = nil; }
 - (void)silence:(id)t {

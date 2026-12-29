@@ -3,7 +3,7 @@
 pub mod ai;
 pub mod brain;
 pub mod core;
-pub mod lists;
+pub mod lists; pub mod user;
 pub mod switches;
 use boringtun::noise::{Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
@@ -82,7 +82,7 @@ pub fn run(record: &str, command: &str) -> String {
             Ok(()) => return "ok".into(),
             Err(e) => {
                 *link = None; // the next command reconnects
-                if fresh || !(command.starts_with("shot") || command.starts_with("open")) { return e.to_string(); } // never repeat a tap that may have landed
+                if fresh || !(command.starts_with("shot") || command.starts_with("open") || command == "ping") { return e.to_string(); } // never repeat a tap that may have landed
             }
         }
     }
@@ -150,8 +150,8 @@ impl brain::Host for App {
         let _ = std::fs::write(&log, format!("{old}{note}\n  saw: {}\n  did: {r:?}\n", seen.join(" | ")));
         r
     }
-    fn load(&self) -> String { std::fs::read_to_string(format!("{}/map.json", self.docs)).unwrap_or_default() }
-    fn save(&self, map: &str) { let _ = std::fs::write(format!("{}/map.json", self.docs), map); }
+    fn load(&self, file: &str) -> String { std::fs::read_to_string(format!("{}/{file}", self.docs)).unwrap_or_default() }
+    fn save(&self, file: &str, text: &str) { let _ = std::fs::write(format!("{}/{file}", self.docs), text); }
     fn tell(&self, m: serde_json::Value) { self.ask(2, &m.to_string(), ""); }
     fn answer(&self) -> String { self.ask(3, "", "").unwrap_or_default() }
 }
