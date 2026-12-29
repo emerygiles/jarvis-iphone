@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod brain;
 pub mod core;
+pub mod lists;
 pub mod switches;
 use boringtun::noise::{Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
@@ -118,6 +119,10 @@ impl App {
 impl brain::Host for App {
     fn act(&self, c: &str) -> Result<(), String> {
         let c = c.strip_prefix("open ").and_then(|n| self.apps().get(&brain::key(n)).map(|b| format!("open {b}"))).unwrap_or(c.into()); // the phone's own AI gives names
+        if let Some(n) = c.strip_prefix("open ").filter(|n| !n.contains('.')) { // it does not see the list of apps, so tell it what comes close
+            let near = |a: &String| brain::key(n).get(..3).is_some_and(|k| brain::key(a).contains(k));
+            return Err(format!("no app called {n} is installed. Similar: {}", self.installed().into_keys().filter(near).take(12).collect::<Vec<_>>().join(", ")));
+        }
         let c = c.strip_prefix("shot ").map(|n| format!("shot {}", self.picture(n))).unwrap_or(c);
         match run(&format!("{}/pairing.plist", self.docs), &c).as_str() { "ok" => {}, e => return Err(e.into()) }
         let Some(b) = c.strip_prefix("open ") else { return Ok(()) };
@@ -145,6 +150,8 @@ impl brain::Host for App {
         let _ = std::fs::write(&log, format!("{old}{note}\n  saw: {}\n  did: {r:?}\n", seen.join(" | ")));
         r
     }
+    fn load(&self) -> String { std::fs::read_to_string(format!("{}/map.json", self.docs)).unwrap_or_default() }
+    fn save(&self, map: &str) { let _ = std::fs::write(format!("{}/map.json", self.docs), map); }
     fn tell(&self, m: serde_json::Value) { self.ask(2, &m.to_string(), ""); }
     fn answer(&self) -> String { self.ask(3, "", "").unwrap_or_default() }
 }
@@ -165,6 +172,9 @@ pub extern "C" fn pc_ready() -> i32 { APP.get().is_some_and(|a| brain::Host::act
 pub unsafe extern "C" fn pc_partial(text: *const std::ffi::c_char) { guarded(text, |a, t| brain::partial(a, t, &a.apps())) }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pc_command(text: *const std::ffi::c_char) { guarded(text, |a, t| brain::command(a, t, &a.apps())) }
+/// 1 for a command that needs no AI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pc_simple(text: *const std::ffi::c_char) -> i32 { let t = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy(); APP.get().is_some_and(|a| brain::simple(&t, &a.apps())) as i32 }
 #[unsafe(no_mangle)]
 pub extern "C" fn pc_stop() { brain::STOP.store(true, std::sync::atomic::Ordering::SeqCst) }
 

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::sync::Mutex;
 
 const PROMPT: &str = include_str!("../../../voice/prompt.txt");
-const MORE: &str = "Here the screen is lines of: x,y text. Tap by the text alone, without its x,y. \"open\" takes an app's name from the list, not a bundle id. Never guess at an icon or photo that has no text here: reply {\"look\":1} and you get the picture. A line ending in \"switch on\" or \"switch off\" is exact: trust it, and tap that whole line to flip the switch. Tap a switch only when the user asked to change it. A line ending in (selected) is the chosen option. If no line says so, reply {\"look\":1} before you say which option is chosen. Say only what the screen shows. Never say something was sent, played or changed unless this screen shows it; if it does not, do the next step. To check or change a phone setting, never guess which page it is on. Use Settings search in one turn, with the setting's own name: {\"do\":[{\"open\":\"settings\"},{\"wait\":1},{\"tap\":\"Search\"},{\"type\":\"dark mode\"}],\"done\":false}, then tap the best result. If an advert or web page covers the app, close it with {\"back\":1}. {\"search\":\"words\",\"on\":\"youtube\"} or \"web\" shows the results at once: use it for any video, song or fact to look up, then end the turn. In results, skip anything marked Sponsored. A video or song is playing once its page is open. To find something inside another app use its search; if no line here says Search, it is a magnifier icon: reply {\"look\":1} to find it. Tapping an app's own name does nothing. After tapping a search box always type in the same turn. Before typing, make sure the right text field is open; tap it first.";
+const MORE: &str = "Here the screen is lines of: x,y text. Tap by the text alone, without its x,y. \"open\" takes an app's name, not a bundle id. Never guess at an icon or photo that has no text here: reply {\"look\":1} and you get the picture. A line ending in \"switch on\" or \"switch off\" is exact: trust it, and tap that whole line to flip the switch. Tap a switch only when the user asked to change it. A line ending in (selected) is the chosen option. If no line says so, reply {\"look\":1} before you say which option is chosen. Say only what the screen shows. Never say something was sent, played or changed unless this screen shows it; if it does not, do the next step. To check or change a phone setting, never guess which page it is on. Use Settings search in one turn, with the setting's own name: {\"do\":[{\"open\":\"settings\"},{\"wait\":1},{\"tap\":\"Search\"},{\"type\":\"dark mode\"}],\"done\":false}, then tap the best result. If an advert or web page covers the app, close it with {\"back\":1}. {\"search\":\"words\",\"on\":\"youtube\"} or \"web\" shows the results at once: use it for any video, song or fact to look up, then end the turn. In results, skip anything marked Sponsored. A video or song is playing once its page is open. To find something inside another app use its search; if no line here says Search, it is a magnifier icon: reply {\"look\":1} to find it. Tapping an app's own name does nothing. After tapping a search box always type in the same turn. Before typing, make sure the right text field is open; tap it first.";
 static STATE: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| regex_lite::Regex::new(r"(?i)\b(on|off|enabled|disabled|selected|set to|currently|active|dark|light)\b").unwrap());
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new()); // the previous screen
 static PAST: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new()); // this request's earlier notes and replies
@@ -20,7 +20,7 @@ fn shape() -> Value {
     let text = || json!({"type": "string"});
     let one = |k: &str, v: Value| json!({"type": "object", "properties": {k: v, "risky": text(), "icon": text()}, "required": [k], "additionalProperties": false});
     let acts = [one("open", text()), one("tap", json!({"anyOf": [text(), {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}]})), one("type", text()), one("key", json!({"enum": ["enter", "backspace"]})),
-        one("swipe", json!({"enum": ["up", "down", "left", "right"]})), one("home", json!({"type": "integer"})), one("back", json!({"type": "integer"})), one("wait", json!({"type": "number"})),
+        one("swipe", json!({"enum": ["up", "down", "left", "right"]})), one("home", json!({"type": "integer"})), one("back", json!({"type": "integer"})), one("wait", json!({"type": "number"})), one("collect", text()), one("pick", json!({"type": "array", "items": text()})),
         json!({"type": "object", "properties": {"search": text(), "on": {"enum": ["youtube", "web"]}}, "required": ["search", "on"], "additionalProperties": false})];
     json!({"type": "json_schema", "json_schema": {"name": "plan", "schema": {"type": "object", "properties": {"look": {"type": "integer"}, "do": {"type": "array", "items": {"anyOf": acts}, "maxItems": 6}, "say": text(), "ask": text(), "done": {"type": "boolean"}}, "required": ["do", "done"], "additionalProperties": false}}})
 }
@@ -57,7 +57,8 @@ pub fn think(services: &[[String; 3]], names: &[String], note: &str, words: &[Wo
     let first = note.starts_with("User says:"); if first { past.clear(); }
     let now: Vec<String> = words.iter().filter(|w| w.2 > 0.055).map(|w| w.0.clone()).collect();
     let before = std::mem::replace(&mut *SEEN.lock().unwrap_or_else(|p| p.into_inner()), now.clone());
-    let same = !first && !now.is_empty() && now.iter().filter(|t| before.contains(t)).count() * 10 >= now.len().max(before.len()) * 8; // reading varies a little
+    let listed = note.starts_with("The whole list, "); // the answer is in the list, not on the screen
+    let same = !first && !listed && !now.is_empty() && now.iter().filter(|t| before.contains(t)).count() * 10 >= now.len().max(before.len()) * 8; // reading varies a little
     let circling = past.len() >= 3 && past.iter().rev().take(6).filter(|p| p.1 == past[past.len() - 1].1).count() >= 3;
     let hint = if circling { "\nYou keep repeating the same action. Do something different: go back, open another page, or use a search box." } else if same { "\nNothing changed on the screen after your last action." } else { "" };
     let which = |end: &str| words.iter().filter_map(|w| w.0.strip_suffix(end)).collect::<Vec<_>>();
@@ -71,19 +72,25 @@ pub fn think(services: &[[String; 3]], names: &[String], note: &str, words: &[Wo
         None => format!("{note}\nScreen:{screen}"),
     };
     let mut messages = vec![json!({"role": "system", "content": format!("{PROMPT}{MORE}{}", if first { format!("\nInstalled apps: {}", names.join(", ")) } else { String::new() })})];
-    for (n, r) in past.iter().rev().take(8).rev() { messages.push(json!({"role": "user", "content": n})); messages.push(json!({"role": "assistant", "content": r})); }
+    let picked = past.iter().rposition(|p| p.1.contains("\"pick\"")).unwrap_or(0);
+    for (i, (n, r)) in past.iter().enumerate().skip(past.len().saturating_sub(8)) { messages.push(json!({"role": "user", "content": if i <= picked && n.len() > 1500 { n.lines().next().unwrap_or("") } else { n } })); // a long list is paid for once, not on every later step
+        messages.push(json!({"role": "assistant", "content": r})); }
     messages.push(json!({"role": "user", "content": text}));
     let mut why = String::from("no reply");
     let mut look = false;
     for [url, model, secret] in services {
         loop {
-            let body = json!({"model": model, "messages": messages, "max_completion_tokens": 600, "temperature": 0, "chat_template_kwargs": {"enable_thinking": false}, "response_format": shape()});
+            let mut body = json!({"model": model, "messages": messages, "max_completion_tokens": 2500});
+            if url.contains("openrouter.ai") { body["reasoning"] = json!({"enabled": false}); body["provider"] = json!({"ignore": ["groq"], "data_collection": "deny"});
+                body["session_id"] = json!("heyphone"); // stay with one provider: it keeps the instructions cached, and reading them again costs a tenth
+                body["messages"][0]["content"] = json!([{"type": "text", "text": format!("{PROMPT}{MORE}"), "cache_control": {"type": "ephemeral"}}]); } // the user wants no Groq; Claude keeps the format without the schema, which would cost tokens every time
+            else { body["response_format"] = shape(); body["temperature"] = json!(0); body["chat_template_kwargs"] = json!({"enable_thinking": false}); }
             let plan = post(&format!("{url} {secret}"), &body.to_string()).and_then(|raw| {
                 let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
                 let plan = v["choices"][0]["message"]["content"].as_str().and_then(tidy);
                 if plan.is_none() { let e = v["error"]["message"].as_str().or(v["errors"][0]["message"].as_str()).unwrap_or("odd reply");
                     let left = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| 24 - t.as_secs() % 86400 / 3600); // it resets at midnight UTC
-                    if e.contains("daily free") { why = format!("Today's free AI allowance is used up. It comes back in about {left} hours. Simple commands still work."); } else if !why.starts_with("Today's") { why = e.to_owned(); } }
+                    if why.starts_with("Your OpenRouter") {} else if url.contains("openrouter.ai") && v["error"]["code"] == 402 { why = "Your OpenRouter credit is used up. Add some on their website. Simple commands still work.".into(); } else if e.contains("daily free") { why = format!("Today's free AI allowance is used up. It comes back in about {left} hours. Simple commands still work."); } else if !why.starts_with("Today's") { why = e.to_owned(); } }
                 plan
             });
             let Some(plan) = plan else { break };
@@ -94,7 +101,8 @@ pub fn think(services: &[[String; 3]], names: &[String], note: &str, words: &[Wo
             let stuck = plan["done"] != true && (same || circling || opened.is_some_and(|o| plan["do"].as_array().is_some_and(|d| d.iter().any(|a| a["tap"].as_str().is_some_and(|t| key(t) == o)))));
             // Nor can the text show what is on, off or selected, whatever the AI claims.
             let claim = plan["done"] == true && !switches && !words.iter().any(|w| w.0.ends_with(" (selected)")) && STATE.is_match(&format!("{} {}", past.first().map(|p| p.0.as_str()).unwrap_or(note), plan["say"].as_str().unwrap_or("")));
-            if !look && (guess || stuck || claim || !plan["look"].is_null()) && let Some(p) = picture() {
+            let picks = plan["do"].as_array().is_some_and(|d| d.iter().any(|a| !a["pick"].is_null())); // chosen from the list, not from the screen
+            if !look && !picks && !listed && (guess || stuck || claim || !plan["look"].is_null()) && let Some(p) = picture() {
                 look = true; // and the next service gets the picture too, if this one fails
                 *messages.last_mut().unwrap() = json!({"role": "user", "content": [{"type": "text", "text": format!("{text}\nThe picture is attached; do not ask for it again. A choice is selected when it has a filled tick or a highlight; the others have an empty circle.")}, {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{p}")}}]});
                 continue;
@@ -116,6 +124,12 @@ mod tests {
         assert_eq!(v, json!({"do": [{"tap": "Display & Brightness"}, {"tap": [0.891, 0.938]}, {"tap": [0.5, 0.2]}, {"tap": "Seat [A]"}, {"tap": "YouTube"}, {"type": "yo", "text": "yo"}], "done": true, "say": "Hi"}));
         assert_eq!(tidy(r#"{"do":[{"tap":"Photo"},{"look":1}],"done":false}"#).unwrap(), json!({"do": [], "done": false, "look": 1}));
         let v = tidy(r#"{"done":true,"tap":[891,940]}"#).unwrap(); assert_eq!((&v["do"][0]["tap"], &v["done"]), (&json!([0.891, 0.94]), &json!(false)));
+    }
+    #[test] fn openrouter_without_credit_falls_back_and_says_so() {
+        let _g = ONE.lock(); let s = services("https://openrouter.ai/v1 m k\nhttps://a.example/v1 m k"); let w = [("Mail".to_owned(), 0.2, 0.4)];
+        let go = |second: &'static str| think(&s, &[], "User says: open mail", &w, || None, |to, body| { let or = to.contains("openrouter"); assert_eq!(or, body.contains("\"ignore\":[\"groq\"]")); assert_eq!(or, !body.contains("json_schema"));
+            if or { Some(r#"{"error":{"code":402,"message":"add credits"}}"#.into()) } else if second.is_empty() { Some(r#"{"errors":[{"message":"daily free allocation"}]}"#.into()) } else { reply(second) } });
+        assert!(go(r#"{"do":[{"tap":"Mail"}],"done":true}"#).is_ok()); assert!(go("").unwrap_err().starts_with("Your OpenRouter credit"));
     }
     #[test] fn on_or_off_needs_the_picture() {
         let _g = ONE.lock(); let s = services("https://a.example/v1 m k"); let pics = Mutex::new(0);

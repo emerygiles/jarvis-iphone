@@ -1,4 +1,5 @@
 //! Turns the user's words into actions. Simple commands never need the AI; risky ones need a spoken yes.
+use crate::lists::{self, Map};
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -13,6 +14,9 @@ pub trait Host: Sync {
     fn think(&self, picture: &str, note: &str) -> Result<String, String>;
     fn tell(&self, message: Value);
     fn answer(&self) -> String;
+    /// The map of known screens, kept between runs.
+    fn load(&self) -> String { String::new() }
+    fn save(&self, _: &str) {}
     fn pause(&self, s: f64) { std::thread::sleep(Duration::from_secs_f64(s)) }
 }
 pub static STOP: AtomicBool = AtomicBool::new(false);
@@ -30,7 +34,8 @@ re!(BACK, r"^(go |take me )?back$");
 re!(YOUTUBE, r"(?i)^(?:please |can you |could you )?(?:(?:play|watch|put on|find|look up|search(?: for)?) (.+?) (?:on|in) youtube|search youtube for (.+?))(?: please)?[.!?]?$");
 re!(PLAY, r"(?i)^(?:please |can you |could you )?(?:play|watch|put on)\b");
 re!(VIEWS, r"(?i)\d[\d.,]*\s?[KMB]? views\b|\d\s?[a-z]\S{0,5} ag"); // "18M 13y ago", read loosely
-re!(SCROLL, r"^(scroll|swipe) (up|down|left|right)$");
+re!(SCROLL, r"^(?:please |can you |could you |now )?(scroll|swipe|flick)(?: (?:the|this|to the|my))?(?: (?:screen|page|videos?|tiktoks?|reels?|shorts?))?(?: (up|down|left|right))?(?: (?:the|on|through|in|a)\b.{0,24})?(?: (once|twice|\d+ times|one time|two times|three times|four times|five times))?(?: please)?$");
+re!(NEXT, r"^(?:please |can you |could you |now )?(?:(?:go |swipe |scroll |skip )?(?:to )?(?:the )?(next|previous|last)(?: (?:video|tiktok|reel|short|one|post))?|(skip)(?: (?:this|it|the))?(?: (?:video|tiktok|reel|short|one))?)(?: please)?$");
 re!(TAP, r"^(?:tap|press|click|hit)(?: on)?(?: the)? (.+?)(?: button)?$");
 
 pub fn key(s: &str) -> String { s.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect() }
@@ -44,7 +49,7 @@ pub fn app_in(text: &str, apps: &HashMap<String, String>) -> Option<(String, boo
 }
 
 /// Where to tap, and the texts at that spot.
-fn find(target: &Value, words: &[Word]) -> Result<(f64, f64, Vec<String>), String> {
+pub fn find(target: &Value, words: &[Word]) -> Result<(f64, f64, Vec<String>), String> {
     if let Some(p) = target.as_array() {
         let (Some(x), Some(y)) = (p.first().and_then(Value::as_f64), p.get(1).and_then(Value::as_f64)) else { return Err("tap needs [x,y]".into()) };
         let (x, y) = (x.clamp(0., 1.), y.clamp(0., 1.));
@@ -64,8 +69,24 @@ fn find(target: &Value, words: &[Word]) -> Result<(f64, f64, Vec<String>), Strin
 fn sliding(a: &[Word], b: &[Word]) -> bool {
     a.iter().any(|w| { let mut m = b.iter().filter(|v| v.0 == w.0); match (m.next(), m.next()) { (Some(v), None) => (v.1 - w.1).abs() > 0.008 || (v.2 - w.2).abs() > 0.004, _ => false } })
 }
+/// True when most texts are still exactly where they were. Bars at the top and bottom stay put on every page, hence "most".
+pub fn stayed(a: &[Word], b: &[Word]) -> bool {
+    let a: Vec<_> = a.iter().filter(|w| w.2 > 0.055).collect();
+    let still = a.iter().filter(|w| b.iter().any(|v| v.0 == w.0 && (v.1 - w.1).abs() < 0.02 && (v.2 - w.2).abs() < 0.008)).count();
+    !a.is_empty() && still * 10 >= a.len() * 7
+}
+/// Full-page videos only turn on a quick flick; a finger that stops first makes them spring back.
+fn flick(h: &dyn Host, up: bool) -> Result<(), String> { h.act(if up { "drag .5 .72 .5 .26 .12" } else { "drag .5 .3 .5 .76 .12" }) }
+/// Scroll a list exactly. If nothing moved, flick instead.
+fn scroll(h: &dyn Host, up: bool) -> Result<(), String> {
+    let look = || -> Result<Vec<Word>, String> { h.act("shot 1")?; h.words("1") };
+    let before = look()?;
+    h.act(if up { "scroll .5 .58 .5 .18 .25" } else { "scroll .5 .2 .5 .6 .25" })?; h.pause(0.3);
+    if stayed(&before, &look()?) { flick(h, up)?; h.pause(0.3); }
+    Ok(())
+}
 /// Read the screen until it stops moving.
-fn settle(h: &dyn Host, mut words: Vec<Word>) -> Result<Vec<Word>, String> {
+pub fn settle(h: &dyn Host, mut words: Vec<Word>) -> Result<Vec<Word>, String> {
     for _ in 0..6 {
         if STOP.load(SeqCst) { break; }
         h.act("shot 1")?;
@@ -77,7 +98,7 @@ fn settle(h: &dyn Host, mut words: Vec<Word>) -> Result<Vec<Word>, String> {
 }
 
 /// Why this action needs a spoken yes, or "".
-fn danger(a: &Value, at: Option<&(f64, f64, Vec<String>)>, typed: bool) -> String {
+pub fn danger(a: &Value, at: Option<&(f64, f64, Vec<String>)>, typed: bool) -> String {
     match &a["risky"] { Value::Null | Value::Bool(false) => {} Value::String(s) if s.is_empty() => {} Value::String(s) => return s.clone(), _ => return "do something that can't be undone".into() }
     if let Some((_, _, near)) = at {
         if let Some(t) = near.iter().find(|t| RISKY.is_match(t)) { return format!("tap {t}"); }
@@ -124,7 +145,7 @@ fn search(h: &dyn Host, words: &str, youtube: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn act(h: &dyn Host, a: &Value, at: Option<&(f64, f64, Vec<String>)>) -> Result<(), String> {
+pub fn act(h: &dyn Host, a: &Value, at: Option<&(f64, f64, Vec<String>)>) -> Result<(), String> {
     if let Some(b) = a["open"].as_str() {
         if b.to_lowercase().contains("livecontainer") { return Err("LiveContainer hosts this assistant and must stay open".into()); }
         return h.act(&format!("open {b}"));
@@ -153,7 +174,7 @@ fn act(h: &dyn Host, a: &Value, at: Option<&(f64, f64, Vec<String>)>) -> Result<
         return Ok(());
     }
     match a["swipe"].as_str() {
-        Some("up") => return h.act("scroll .5 .58 .5 .18 .25"), Some("down") => return h.act("scroll .5 .2 .5 .6 .25"),
+        Some("up") => return scroll(h, true), Some("down") => return scroll(h, false),
         Some("left") => return h.act("drag .85 .5 .15 .5 .25"), Some("right") => return h.act("drag .15 .5 .85 .5 .25"), _ => {}
     }
     if let Some(s) = a["wait"].as_f64() { h.pause(s.clamp(0., 5.)); return Ok(()); }
@@ -165,6 +186,12 @@ pub fn partial(h: &dyn Host, text: &str, apps: &HashMap<String, String>) {
     let Some((b, _)) = app_in(text, apps) else { return };
     let mut o = OPENED.lock().unwrap();
     if o.as_deref() != Some(&b) { *o = act(h, &json!({"open": b}), None).is_ok().then_some(b); }
+}
+
+/// True for commands that need no AI, so they can start before the user's pause is over.
+pub fn simple(text: &str, apps: &HashMap<String, String>) -> bool {
+    let low = text.trim().trim_matches(|c| " .!?".contains(c)).to_lowercase();
+    app_in(text, apps).is_some_and(|a| !a.1) || [&*HOME, &*BACK, &*SCROLL, &*NEXT].iter().any(|r| r.is_match(&low))
 }
 
 /// Do a simple command. Some(request) is what is left for the AI.
@@ -190,8 +217,14 @@ fn quick(h: &dyn Host, text: &str, apps: &HashMap<String, String>) -> Result<Opt
     } else if HOME.is_match(&low) { act(h, &json!({"home": 1}), None)?;
     } else if BACK.is_match(&low) { act(h, &json!({"back": 1}), None)?;
     } else if let Some(m) = SCROLL.captures(&low) {
-        let d = match (&m[1], &m[2]) { ("scroll", "up") => "down", ("scroll", "down") => "up", (_, d) => d };
-        act(h, &json!({"swipe": d}), None)?;
+        let way = m.get(2).map_or(if &m[1] == "scroll" { "down" } else { "up" }, |d| d.as_str());
+        let times = match m.get(3).map_or("", |t| t.as_str()) { "" | "once" | "one time" => 1, "twice" | "two times" => 2, "three times" => 3, "four times" => 4, "five times" => 5, t => t.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(1).min(20) };
+        for i in 0..times {
+            if STOP.load(SeqCst) { break; }
+            if i > 0 { h.pause(0.6); }
+            match (&m[1], way) { ("scroll", "up") => scroll(h, false)?, ("scroll", "down") => scroll(h, true)?, (_, "up") => flick(h, true)?, (_, "down") => flick(h, false)?, (_, d) => act(h, &json!({"swipe": d}), None)? }
+        }
+    } else if let Some(m) = NEXT.captures(&low) { flick(h, m.get(1).is_none_or(|m| m.as_str() == "next"))?;
     } else if let Some(m) = TAP.captures(&low) {
         h.act("shot 0")?;
         let words = h.words("0")?;
@@ -214,10 +247,14 @@ pub fn command(h: &dyn Host, text: &str, apps: &HashMap<String, String>) {
 }
 
 fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
-    let (mut note, mut typed, mut retried, mut searching, mut fresh) = (format!("User says: {request}"), false, false, false, false);
+    let (mut note, mut typed, mut retried, mut searching, mut fresh, mut doubted, mut failed) = (format!("User says: {request}"), false, false, false, false, false, false);
+    let mut map = Map::read(&h.load()); let mut list: Vec<String> = vec![]; // the rows read last, by number
+    // Done before? Walk there without the AI, then let it read or finish from that screen.
+    if map.walk(h, request)? { note = format!("User says: {request}\n(Already on the right page: answer or finish from here.)"); } else { map.forget(request); }
+    let mut last: Option<(Vec<Word>, Vec<Value>)> = None; // the step before, kept once its result is seen
     'step: for _ in 0..25 {
         if STOP.load(SeqCst) { return Ok(String::new()); }
-        h.act("shot 0")?;
+        for n in 0..3 { match h.act("shot 0") { Ok(()) => break, Err(e) if n == 2 => return Err(e), Err(_) => h.pause(1.0) } } // the connection comes back by itself
         // While the AI looks at the first picture, take and read a second: taps use the newest positions.
         let (raw, first, words) = std::thread::scope(|s| {
             let ai = s.spawn(|| h.think("0", &note));
@@ -225,23 +262,28 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
             let words = h.act("shot 1").and_then(|_| h.words("1"));
             (ai.join().unwrap_or(Err("the AI step crashed".into())), first.join().unwrap_or(Err("reading crashed".into())), words)
         });
-        let raw = match raw { Ok(r) => r, Err(e) if e == "no AI" => return Ok("I need the AI for that one, and it isn't connected.".into()), Err(e) if e.starts_with("Today's") => return Ok(e), Err(e) => { h.tell(json!({"status": e})); return Ok("The AI didn't answer. Please try again.".into()) } };
+        let raw = match raw { Ok(r) => r, Err(e) if e == "no AI" => return Ok("I need the AI for that one, and it isn't connected.".into()), Err(e) if e.starts_with("Today's") || e.starts_with("Your OpenRouter") => return Ok(e), Err(e) => {
+            h.tell(json!({"status": e})); if failed { return Ok("The AI didn't answer. Please try again.".into()); }
+            failed = true; h.pause(1.5); continue;
+        } };
+        failed = false;
         if STOP.load(SeqCst) { return Ok(String::new()); }
         let (first, mut words) = (first?, words?);
         if sliding(&first, &words) { words = settle(h, words)?; }
+        if let Some((from, did)) = last.take() && !stayed(&from, &words) { map.learn(&from, &did, &words); }
         let plan: Value = match (raw.find('{'), raw.rfind('}')) { (Some(a), Some(b)) if a < b => serde_json::from_str(&raw[a..=b]).unwrap_or(Value::Null), _ => Value::Null };
         if !plan.is_object() { note = "That was not one JSON object. Try again.".into(); continue; }
         let same = words.iter().filter(|w| first.iter().any(|f| f.0 == w.0)).count();
         if !retried && same * 3 < words.len().max(first.len()) { note = "The screen was still loading, so nothing was done. Here it is now.".into(); retried = true; continue; }
         retried = false; note = "Those actions ran, but may not have worked. Here is the screen now.".into();
-        let none = vec![]; let mut changed = false;
+        let none = vec![]; let (mut changed, mut asked, seen) = (false, false, words.clone());
         for a in plan["do"].as_array().unwrap_or(&none) {
             if STOP.load(SeqCst) { return Ok(String::new()); }
             if changed && (!a["tap"].is_null() || a["key"] == "enter") { h.pause(0.3); h.act("shot 1")?; words = h.words("1")?; words = settle(h, words)?; } // an earlier action changed the screen
             let locate = |w: &[Word]| if a["tap"].is_null() { Ok(None) } else { find(&a["tap"], w).map(Some) };
             let mut at = match locate(&words) { Ok(x) => x, Err(e) => { note = format!("Action {a} failed: {e}"); h.pause(0.3); continue 'step } };
             if let Some((_, _, near)) = &at { searching = near.iter().any(|t| t.trim().to_lowercase().starts_with("search")); fresh = searching; } // Enter in a search box sends nothing
-            let risk = if searching && a["key"] == "enter" && a["risky"].is_null() { String::new() } else { danger(a, at.as_ref(), typed) };
+            let risk = if a["pick"].is_array() || searching && a["key"] == "enter" && a["risky"].is_null() { String::new() } else { danger(a, at.as_ref(), typed) };
             if !risk.is_empty() {
                 h.tell(json!({"say": format!("I'm about to {risk}. Should I?"), "ask": 1}));
                 let reply = h.answer();
@@ -252,13 +294,44 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
                 let now = danger(a, at.as_ref(), typed);
                 if now != risk { note = "The screen changed. Look again.".into(); continue 'step; }
             }
+            if let Some(only) = a["collect"].as_str() {
+                h.tell(json!({"status": "Reading the whole list…"})); let all = lists::collect(h, only)?;
+                if STOP.load(SeqCst) { return Ok(String::new()); }
+                h.tell(json!({"status": format!("Read {} rows", all.len())}));
+                note = format!("The whole list, {} rows{}. It is now scrolled to its end, so the screen shows only the last few. If you choose from it, judge every one of these rows from first to last and pick the number of each that fits, even if that is hundreds (pick asks the user, so do not ask yourself):\n{}", all.len(), if only.is_empty() { String::new() } else { format!(" marked {only}") }, all.iter().enumerate().map(|(i, r)| format!("{} {r}", i + 1)).collect::<Vec<_>>().join("\n")); list = all; continue 'step;
+            }
+            if let Some(names) = a["pick"].as_array() {
+                let mut names: Vec<String> = names.iter().map(|n| { let t = n.as_str().map_or(n.to_string(), str::to_owned); t.parse::<usize>().ok().and_then(|i| list.get(i.wrapping_sub(1)).cloned()).unwrap_or(t) }).collect();
+                names.retain(|n| !n.ends_with(" (selected)")); if names.is_empty() { note = "Those are all ticked already.".into(); continue 'step; }
+                let short: Vec<&str> = names.iter().map(|n| n.split(" / ").next().unwrap_or(n)).collect(); let more = short.len().saturating_sub(8);
+                if more > 0 { h.tell(json!({"status": short.join(", ")})); } // all of them, to read in the app
+                let few = short[..short.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() };
+                h.tell(json!({"say": format!("I'm about to select {}: {few}. Should I?", names.len()), "ask": 1}));
+                let reply = h.answer();
+                if STOP.load(SeqCst) { return Ok(String::new()); }
+                if !YES.is_match(&reply) { note = format!("The user did not approve that. They said: {reply}"); continue 'step; }
+                note = match lists::pick(h, &names) { Ok(left) if left.is_empty() => "All of them are ticked now. Save it if the page has a Done or Save button.".into(), Ok(left) => format!("All are ticked but these, which were not found: {}", left.join(", ")), Err(e) => format!("Selecting failed: {e}") };
+                continue 'step;
+            }
+            asked |= !risk.is_empty();
             if fresh && !a["type"].is_null() { h.act("key 4 2")?; fresh = false; } // select old search text, so typing replaces it
             if let Err(e) = act(h, a, at.as_ref()) { note = format!("Action {a} failed: {e}"); continue 'step; }
             typed |= !a["type"].is_null(); changed = true;
         }
         if let Some(q) = plan["ask"].as_str().filter(|q| !q.is_empty()) { h.tell(json!({"say": q, "ask": 1})); note = format!("The user answered: {}", h.answer()); continue; }
         let say = plan["say"].as_str().unwrap_or("");
-        if plan["done"] == true { return Ok(if say.is_empty() { "Done.".into() } else { say.into() }); }
+        let did = plan["do"].as_array().unwrap_or(&none);
+        if plan["done"] == true && !doubted && !asked && did.last().is_some_and(|a| !a["tap"].is_null() || !a["swipe"].is_null()) { // it says it is done: check before believing it
+            h.pause(0.5); h.act("shot 1")?; let now = h.words("1")?;
+            if seen.len() == now.len() && stayed(&seen, &now) && seen.iter().all(|w| now.iter().any(|v| v.0 == w.0)) { doubted = true; note = "Nothing on the screen changed, so that did not work. Try another way, or say done if it needed no visible change.".into(); continue; }
+        }
+        if !asked && !typed { last = Some((seen.clone(), did.clone())); }
+        if plan["done"] == true {
+            h.pause(if changed { 0.3 } else { 0.0 }); h.act("shot 1")?; let now = h.words("1")?;
+            if let Some((from, did)) = last.take() && !stayed(&from, &now) { map.learn(&from, &did, &now); }
+            if !asked && !typed { map.goal(request, &now); }
+            h.save(&map.text()); return Ok(if say.is_empty() { "Done.".into() } else { say.into() });
+        }
         if !say.is_empty() { h.tell(json!({"status": say})); }
         if changed { h.pause(0.35); }
     }
@@ -282,9 +355,10 @@ pub fn search_open(h: &dyn Host, name: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub static ONE: Mutex<()> = Mutex::new(()); // STOP and OPENED are shared
+#[cfg(test)]
 mod tests {
     use super::*;
-    static ONE: Mutex<()> = Mutex::new(()); // STOP and OPENED are shared
     #[derive(Default)]
     struct Fake { did: Mutex<Vec<String>>, said: Mutex<Vec<Value>>, plans: Mutex<Vec<&'static str>>, words: Vec<Word>, reply: &'static str, stop_on_think: bool }
     impl Host for Fake {
@@ -307,6 +381,17 @@ mod tests {
         assert_eq!(go("open YouTube music", Fake::default()).0, ["open YouTube Music"]);
         assert_eq!(go("Scroll down.", Fake::default()).0, ["scroll .5 .58 .5 .18 .25"]);
         assert_eq!(go("tap About", Fake { words: vec![w("About", 0.2, 0.3)], ..Default::default() }).0, ["tap 0.2000 0.3000"]);
+    }
+    #[test] fn spoken_ways_to_change_the_video() {
+        let up = "drag .5 .72 .5 .26 .12"; let down = "drag .5 .3 .5 .76 .12";
+        for t in ["Swipe up.", "swipe", "Swipe videos.", "swipe to the next video", "Next video.", "next", "skip this video", "go to the next TikTok", "Swipe up on TikTok."] { assert_eq!(go(t, Fake::default()).0, [up], "{t}"); }
+        assert_eq!(go("swipe up three times", Fake::default()).0.len(), 3); assert_eq!(go("previous video", Fake::default()).0, [down]);
+        for t in ["swipe up and like the video", "scroll until you see a dog", "next week's weather", "skip to the chorus"] { assert!(go(t, Fake::default()).0.is_empty(), "{t}"); }
+        assert_eq!(go("scroll down", Fake { words: vec![w("Following", 0.4, 0.1), w("For You", 0.6, 0.1)], ..Default::default() }).0, ["scroll .5 .58 .5 .18 .25", up]); // it sprang back
+    }
+    #[test] fn a_false_done_is_caught() {
+        let f = Fake { words: vec![w("Like", 0.9, 0.5)], plans: Mutex::new(vec![r#"{"do":[{"tap":"Like"}],"done":true}"#, r#"{"do":[],"say":"It did not work.","done":true}"#]), ..Default::default() };
+        assert_eq!(go("like it", f).1.last().unwrap()["say"], "It did not work.");
     }
     #[test] fn without_ai_it_says_so() { let (did, said) = go("find my oldest photo", Fake::default()); assert!(did.is_empty() && said[0]["say"].as_str().unwrap().contains("isn't connected")); }
     #[test] fn send_needs_a_real_yes() {

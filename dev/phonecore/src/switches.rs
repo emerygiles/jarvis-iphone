@@ -44,12 +44,18 @@ fn find(p: &[u8], w: usize, h: usize, line: usize, n: usize, words: &[Word]) -> 
     out
 }
 
-/// A blue tick beside a row, or a blue disc with a tick cut out, under or beside a name: "Dark (selected)".
+/// A tick beside a row, or a disc with a tick cut out, under or beside a name: "Dark (selected)". Apple's are blue; apps also use white, black, red and green discs at the right edge.
 fn ticks(px: &impl Fn(usize, usize) -> [i32; 3], w: usize, h: usize, words: &[Word]) -> Vec<Word> {
-    let blue = |x: usize, y: usize| { let c = px(x, y); c[2] > 200 && c[2] - c[0] > 120 && c[1] > 90 && c[1] < 190 };
+    let mut out = shape(px, w, h, words, |c| c[2] > 200 && c[2] - c[0] > 120 && c[1] > 90 && c[1] < 190, true);
+    let others: [fn([i32; 3]) -> bool; 4] = [|c| c.iter().all(|v| *v > 235), |c| c.iter().all(|v| *v < 45), |c| c[0] > 200 && c[0] - c[1] > 100 && c[0] - c[2] > 60, |c| c[1] > 150 && c[1] - c[0] > 70 && c[1] - c[2] > 40];
+    for colour in others { out.extend(shape(px, w, h, words, colour, false)); }
+    out
+}
+fn shape(px: &impl Fn(usize, usize) -> [i32; 3], w: usize, h: usize, words: &[Word], is: impl Fn([i32; 3]) -> bool, apple: bool) -> Vec<Word> {
+    let blue = |x: usize, y: usize| is(px(x, y));
     let u = |f: f64| (f * w as f64) as usize;
     let (gap, mut blobs): (usize, Vec<[usize; 5]>) = (u(0.008), vec![]); // left, right, top, bottom, blue points, on a grid of 3
-    for y in (h / 20..h * 19 / 20).step_by(3) { for x in (0..w).step_by(3) {
+    for y in (h / 20..h * 19 / 20).step_by(3) { for x in (if apple { 0 } else { w * 84 / 100 }..w).step_by(3) {
         if !blue(x, y) { continue; }
         match blobs.iter_mut().rev().find(|b| x + gap >= b[0] && x <= b[1] + gap && y <= b[3] + gap) {
             Some(b) => *b = [b[0].min(x), b[1].max(x), b[2], y, b[4] + 1], None => blobs.push([x, x, y, y, 1]),
@@ -57,14 +63,18 @@ fn ticks(px: &impl Fn(usize, usize) -> [i32; 3], w: usize, h: usize, words: &[Wo
     } }
     blobs.into_iter().filter_map(|[l, r, t, b, n]| {
         let (bw, bh) = (r - l + 3, b - t + 3);
-        if !(u(0.025)..u(0.045)).contains(&bw) || bh * 10 < bw * 6 || bh * 10 > bw * 14 { return None; }
+        if !(u(0.025)..u(if apple { 0.045 } else { 0.065 })).contains(&bw) || bh * 10 < bw * 6 || bh * 10 > bw * 14 { return None; }
         let fill = n * 900 / (bw * bh); // hundredths of the box that are blue
         let (x, y) = ((l + r) as f64 / 2.0 / w as f64, (t + b) as f64 / 2.0 / h as f64);
         let disc = (60..77).contains(&fill) && bw.abs_diff(bh) <= bw / 6; // a full disc fills 79; the tick is cut out of it
-        let bare = (12..50).contains(&fill) && x > 0.84 && !words.iter().any(|k| (k.1 - x).abs() < 0.04 && (k.2 - y).abs() < 0.012);
+        // The disc must stand out from the row: an empty circle has the row's own colour inside.
+        let row = px(l.saturating_sub(u(0.02)), (t + b) / 2); let inside = px(l + bw / 8, (t + b) / 2);
+        let disc = disc && (apple || (0..3).any(|k| (row[k] - inside[k]).abs() > 90) && { // a tick is cut out on the upper right, not the upper left; a cross or plus is even
+            let cut = |a: usize, b: usize| (t..(t + bh / 2)).step_by(2).flat_map(|y| (a..b).step_by(2).map(move |x| (x, y))).filter(|&(x, y)| !blue(x, y)).count(); cut(l + bw / 2, r) > cut(l, l + bw / 2) + bw * bh / 16 / 25 });
+        let bare = apple && (12..50).contains(&fill) && x > 0.84 && !words.iter().any(|k| (k.1 - x).abs() < 0.04 && (k.2 - y).abs() < 0.012);
         if !disc && !bare { return None; }
         let above = words.iter().filter(|k| disc && (k.1 - x).abs() < 0.06 && (0.012..0.05).contains(&(y - k.2))).min_by(|p, q| (y - p.2).total_cmp(&(y - q.2)));
-        let beside = words.iter().filter(|k| (k.2 - y).abs() < 0.015).min_by(|p, q| (p.2 - y).abs().total_cmp(&(q.2 - y).abs()));
+        let beside = words.iter().filter(|k| (k.2 - y).abs() < if apple { 0.015 } else { 0.022 }).min_by(|p, q| (p.2 - y).abs().total_cmp(&(q.2 - y).abs()));
         above.or(beside).map(|k| (format!("{} (selected)", k.0), x, y))
     }).collect()
 }
@@ -89,6 +99,14 @@ mod tests {
             } }
             find(&p, w, h, w * 3, 3, &[("Light".into(), 0.34, 0.373), ("Dark".into(), 0.66, 0.373)]) };
         assert_eq!(draw(true)[0].0, "Dark (selected)"); assert!(draw(false).is_empty()); // an unread dot is no tick
+    }
+    #[test] fn white_ticks_count_and_a_plus_does_not() {
+        let (w, h) = (1320usize, 2868usize);
+        let draw = |cut: fn(i32, i32) -> bool| { let mut p = vec![20u8; w * h * 3];
+            for y in 0..66i32 { for x in 0..66i32 { if (x - 33).pow(2) + (y - 33).pow(2) <= 1089 && !cut(x, y) { p[((y as usize + 660) * w + x as usize + 1203) * 3..][..3].copy_from_slice(&[255; 3]); } } }
+            find(&p, w, h, w * 3, 3, &[("bella".into(), 0.23, 0.238)]) };
+        assert_eq!(draw(|x, y| ((y - x - 16).abs() < 7 && x > 14 && x < 28) || ((x + y - 72).abs() < 7 && x >= 26 && x < 52))[0].0, "bella (selected)");
+        assert!(draw(|x, y| (x - 33).abs() < 4 && (y - 33).abs() < 18 || (y - 33).abs() < 4 && (x - 33).abs() < 18).is_empty()); assert!(draw(|_, _| false).is_empty());
     }
     #[test] fn switches_are_read_exactly() {
         for (back, track) in [(28, 65), (0, 58), (255, 233)] {
