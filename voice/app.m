@@ -198,7 +198,7 @@ static NSString *transcribe(long from, long to) {
   float *x = malloc(n * 4ul), k[121], sum = 0; char out[1200];
   for (int j = -half; j <= half; j++) { double t = 3.14159265358979 * j / step; sum += k[j + half] = (j ? sin(t) / t : 1) * (.5 + .5 * cos(3.14159265358979 * j / (half + 1))); }  // removes what 16 kHz can't hold
   for (int i = 0; i < n; i++) { long c = from + i * step; float y = 0; for (int j = -half; j <= half; j++) { long at = c + j; if (at >= 0 && at < to) y += ring[at % RING] * k[j + half]; } x[i] = y / sum; }
-  float none = wh_text(x, n, "Hey phone, open TikTok. Hey phone, swipe up. Hey phone, search on Instagram, YouTube, Snapchat, Spotify.", out, sizeof out); free(x);
+  float none = wh_text(x, n, "Jarvis, open TikTok. Jarvis, swipe up. Hey Jarvis, search on Instagram, YouTube, Snapchat, Spotify.", out, sizeof out); free(x);
   return none < 0 || none > .6 || !out[0] ? nil : [NSString stringWithUTF8String:out];
 }
 
@@ -211,7 +211,7 @@ static NSString *transcribe(long from, long to) {
 }
 @synthesize request;
 - (void)note:(NSString *)s { [log setText:[NSString stringWithFormat:@"%@%@\n\n", [log text], s]]; [log scrollRangeToVisible:(Range){(long)[[log text] length] - 1, 1}]; }
-- (void)show { [status setText:!on ? @"Paused" : !link && !local ? @"Waiting for the laptop or the WireGuard tunnel" : busy ? @"Working… say “stop” to cancel" : @"Say “Hey phone…”"]; [button setTitle:on ? @"Pause" : @"Start listening" forState:0]; }
+- (void)show { [status setText:!on ? @"Paused" : !link && !local ? @"Waiting for the laptop or the WireGuard tunnel" : busy ? @"Working… say “stop” to cancel" : @"Say “Jarvis…”"]; [button setTitle:on ? @"Pause" : @"Start listening" forState:0]; }
 - (void)hush:(BOOL)y { muted = y; [voiceButton setTitle:y ? @"Voice replies: off" : @"Voice replies: on" forState:0]; if (y) [voice stopSpeakingAtBoundary:0]; [y ? @"off" : @"on" writeToFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/voice.txt"] atomically:YES encoding:UTF8 error:0]; }
 - (void)voiceTapped { [self hush:!muted]; }
 - (void)loadWhisper {  // get the speech model once, then keep it ready
@@ -247,16 +247,16 @@ static NSString *transcribe(long from, long to) {
   NSString *jpg = [self jpeg:path]; if (!jpg) return nil;
   NSMutableArray *q = [NSMutableArray array]; [q addObject:n]; [q addObject:jpg];
   while (!dispatch_semaphore_wait(thoughtSem, 0)) {} thought = nil; [self tell:@"think" value:q];
-  dispatch_semaphore_wait(thoughtSem, dispatch_time(0, 9000000000)); return thought;
+  dispatch_semaphore_wait(thoughtSem, dispatch_time(0, [n rangeOfString:@"The whole list, "].length ? 26000000000 : 9000000000)); return thought;
 }
 - (id)post:(NSString *)body to:(NSString *)to {  // to is "URL KEY"; nil when the service can't be reached
   Range sp = [to rangeOfString:@" "]; if (!sp.length) return nil;
   NSMutableURLRequest *q = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[to substringToIndex:sp.location]]];
-  [q setHTTPMethod:@"POST"]; [q setTimeoutInterval:7]; [q setHTTPBody:[body dataUsingEncoding:UTF8]];
+  [q setHTTPMethod:@"POST"]; BOOL big = [body rangeOfString:@"The whole list, "].length > 0; [q setTimeoutInterval:big ? 25 : 7]; [q setHTTPBody:[body dataUsingEncoding:UTF8]];
   [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"]; [q setValue:[NSString stringWithFormat:@"Bearer %@", [to substringFromIndex:sp.location + 1]] forHTTPHeaderField:@"Authorization"];
   __block NSString *out = nil; id sem = dispatch_semaphore_create(0);
   [[[NSURLSession sharedSession] dataTaskWithRequest:q completionHandler:^(NSData *d, id r, NSError *e) { if (d && !e) out = [[NSString alloc] initWithData:d encoding:UTF8]; dispatch_semaphore_signal(sem); }] resume];
-  dispatch_semaphore_wait(sem, dispatch_time(0, 8000000000)); return out;  // a stalled service gives way to the next one
+  dispatch_semaphore_wait(sem, dispatch_time(0, big ? 26000000000 : 8000000000)); return out;  // a stalled service gives way to the next one
 }
 - (id)waitAnswer {
   while (!dispatch_semaphore_wait(answerSem, 0)) {} answer = nil; awaiting = YES;
@@ -288,7 +288,7 @@ static NSString *transcribe(long from, long to) {
   if ([m objectForKey:@"threads"]) { wh_threads = (int)[[m objectForKey:@"threads"] longValue]; return; }
   if ([m objectForKey:@"whisper"]) {  // test: read a sound file of 16 kHz floats
     NSString *f = [NSHomeDirectory() stringByAppendingPathComponent:[m objectForKey:@"whisper"]];
-    ON(hearQ, ^{ NSData *d = [NSData dataWithContentsOfFile:f]; char o[1200]; double t = CFAbsoluteTimeGetCurrent(); aneTime = 0; float none = wh_text([d bytes], (int)([d length] / 4), "Hey phone, open TikTok. Hey phone, swipe up. Hey phone, search on Instagram, YouTube, Snapchat, Spotify.", o, sizeof o);
+    ON(hearQ, ^{ NSData *d = [NSData dataWithContentsOfFile:f]; char o[1200]; double t = CFAbsoluteTimeGetCurrent(); aneTime = 0; float none = wh_text([d bytes], (int)([d length] / 4), "Jarvis, open TikTok. Jarvis, swipe up. Hey Jarvis, search on Instagram, YouTube, Snapchat, Spotify.", o, sizeof o);
       [self tell:@"whisper" value:[NSString stringWithFormat:@"%.2fs (Neural Engine %.2fs) none=%.2f %s", CFAbsoluteTimeGetCurrent() - t, aneTime, none, o]]; }); return; }
   if ([m objectForKey:@"mic"]) { [self tell:@"mic" value:[NSString stringWithFormat:@"%.6f", loudness]]; return; }
   if (peer >= 0 && (s || done)) [self tell:@"log" value:s ? s : t ? t : @""];
@@ -308,8 +308,8 @@ static NSString *transcribe(long from, long to) {
 
 - (NSString *)command:(NSString *)text woke:(BOOL *)woken {  // the words meant for us, or nil: those stay on the phone
   NSString *low = [text lowercaseString], *cmd = nil; NSCharacterSet *junk = [[NSCharacterSet alphanumericCharacterSet] invertedSet];
-  id wake[] = {@"hey phone", @"hey, phone", @"hey fone", @"a phone,", @"okay phone", @"ok phone"};
-  for (int i = 0; i < 6 && !cmd; i++) { Range r = [low rangeOfString:wake[i]]; if (r.length && r.location < 12) cmd = [text substringFromIndex:r.location + r.length]; }
+  id wake[] = {@"jarvis", @"jervis", @"jarvus", @"jarvas"};
+  for (int i = 0; i < 4 && !cmd; i++) { Range r = [low rangeOfString:wake[i]]; if (r.length && r.location < 12) cmd = [text substringFromIndex:r.location + r.length]; }
   *woken = cmd != nil;
   if (!cmd && (busy || CFAbsoluteTimeGetCurrent() < openUntil)) cmd = text;
   return [cmd stringByTrimmingCharactersInSet:junk];
@@ -410,7 +410,7 @@ static NSString *transcribe(long from, long to) {
   voiceButton = [UIButton buttonWithType:0]; [voiceButton setFrame:(Rect){40, r.h - 195, r.w - 80, 50}]; [voiceButton setTitleColor:ink forState:0]; [[voiceButton titleLabel] setFont:[UIFont systemFontOfSize:18 weight:.2]]; [voiceButton addTarget:self action:@selector(voiceTapped) forControlEvents:1 << 6]; [v addSubview:voiceButton];
   [self hush:[[NSString stringWithContentsOfFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/voice.txt"] encoding:UTF8 error:0] isEqualToString:@"off"]];
   NSData *list = [NSData dataWithContentsOfFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/apps.json"]]; NSArray *all = list ? [[NSJSONSerialization JSONObjectWithData:list options:0 error:0] allKeys] : nil;
-  NSMutableArray *hints = [NSMutableArray array]; [hints addObject:@"Hey phone"]; for (NSUInteger i = 0; i < [all count] && i < 95; i++) [hints addObject:[all objectAtIndex:i]]; names = hints;  // Apple's recogniser expects these words
+  NSMutableArray *hints = [NSMutableArray array]; [hints addObject:@"Jarvis"]; for (NSUInteger i = 0; i < [all count] && i < 95; i++) [hints addObject:[all objectAtIndex:i]]; names = hints;  // Apple's recogniser expects these words
   hearQ = dispatch_queue_create("hear", nil); [self loadWhisper];
   speech = [SFSpeechRecognizer new]; voice = [AVSpeechSynthesizer new]; [voice setDelegate:self];
   id c = [NSNotificationCenter defaultCenter]; [c addObserver:self selector:@selector(audioChanged:) name:@"AVAudioEngineConfigurationChangeNotification" object:nil]; [c addObserver:self selector:@selector(audioChanged:) name:@"AVAudioSessionInterruptionNotification" object:nil];
