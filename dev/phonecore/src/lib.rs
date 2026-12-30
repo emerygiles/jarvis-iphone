@@ -150,6 +150,13 @@ impl brain::Host for App {
         let _ = std::fs::write(&log, format!("{old}{note}\n  saw: {}\n  did: {r:?}\n", seen.join(" | ")));
         r
     }
+    fn choose(&self, want: &str, rows: &[String]) -> Result<Vec<usize>, String> {
+        let services = ai::services(&brain::Host::load(self, "ai.txt")); if services.is_empty() { return Err("no AI".into()); }
+        let r = ai::choose(&services, want, rows, |url_key, body| self.ask(4, url_key, body));
+        let log = format!("{}/steps.txt", self.docs);
+        let _ = std::fs::write(&log, format!("{}Choosing from {} rows. {want}\n  chose: {:?}\n", std::fs::read_to_string(&log).unwrap_or_default(), rows.len(), r.as_ref().map(|v| v.iter().map(|i| rows[*i].as_str()).collect::<Vec<_>>())));
+        r
+    }
     fn load(&self, file: &str) -> String { std::fs::read_to_string(format!("{}/{file}", self.docs)).unwrap_or_default() }
     fn save(&self, file: &str, text: &str) { let _ = std::fs::write(format!("{}/{file}", self.docs), text); }
     fn tell(&self, m: serde_json::Value) { self.ask(2, &m.to_string(), ""); }

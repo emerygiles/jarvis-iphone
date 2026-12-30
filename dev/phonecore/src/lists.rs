@@ -14,7 +14,17 @@ fn rows(words: &[Word]) -> Vec<Vec<Word>> {
     out.retain(|r| r[0].2 > 0.14 && r[r.len() - 1].2 < 0.89);
     out
 }
-fn page(h: &dyn Host) -> Result<Vec<Word>, String> { h.act("shot 1")?; settle(h, h.words("1")?) }
+fn page(h: &dyn Host) -> Result<Vec<Word>, String> {
+    for _ in 0..8 {
+        h.act("shot 1")?; let words = settle(h, h.words("1")?)?;
+        if !banner(&words) { return Ok(words); }
+        h.pause(1.0); // a notification covers rows, and a tap could open it: it leaves by itself
+    }
+    Err("a notification is covering the top of the list".into())
+}
+fn banner(words: &[Word]) -> bool { words.iter().any(|w| w.1 > 0.75 && w.2 > 0.04 && w.2 < 0.16 && key(&w.0) == "now") }
+/// Letters the reader mixes up count as the same.
+fn alike(s: &str) -> String { key(s).replace(['i', 'l', 'j'], "1").replace('o', "0") }
 fn step(h: &dyn Host, down: bool) -> Result<(), String> { h.act(if down { "scroll .5 .84 .5 .22 .14" } else { "scroll .5 .22 .5 .84 .14" })?; h.pause(0.15); Ok(()) }
 /// Back to the start of the list: a tap on the status bar does it in most apps, flicks in the rest.
 fn top(h: &dyn Host) -> Result<(), String> {
@@ -57,9 +67,9 @@ fn keep(words: &[Word], only: &str, seen: &mut HashSet<String>, out: &mut Vec<St
         let tick = ticked(&r); r.retain(|w| !w.0.ends_with(TICK));
         r.sort_by(|a, b| (a.1 > 0.6).cmp(&(b.1 > 0.6))); // the name first, its button last
         let left: Vec<&str> = r.iter().filter(|w| w.1 <= 0.6).map(|w| w.0.as_str()).collect(); if left.is_empty() { continue; }
-        let id = |s: &str| { let k = key(s); if k.is_empty() { s.to_owned() } else { k } };
+        let id = |s: &str| { let k = alike(s); if k.is_empty() { s.to_owned() } else { k } };
         // Names in fancy letters are read a little differently each time; the account name under them is not.
-        let known = match left[..] { [n, account] if !account.contains(' ') => id(n).chars().take(3).collect::<String>() + "/" + &id(account), _ => id(&left.join(" ")) };
+        let known = match left[..] { [n, .., account] if !account.contains(' ') => id(n).chars().take(3).collect::<String>() + "/" + &id(account), _ => id(&left.join(" ")) };
         if !seen.insert(known) { continue; }
         new = true;
         if only.is_empty() || r.iter().any(|w| key(&w.0) == key(only)) { out.push(r.iter().map(|w| w.0.as_str()).filter(|t| only.is_empty() || key(t) != key(only)).collect::<Vec<_>>().join(" / ") + if tick { TICK } else { "" }); }
@@ -67,15 +77,22 @@ fn keep(words: &[Word], only: &str, seen: &mut HashSet<String>, out: &mut Vec<St
     new
 }
 
+/// The list did not go further. By its texts, not their places: past its end a list springs back and is still moving.
+fn same_rows(a: &[Word], b: &[Word]) -> bool {
+    let texts = |w: &[Word]| rows(w).into_iter().flatten().map(|w| alike(w.0.trim_end_matches(TICK))).collect::<HashSet<_>>();
+    let (a, b) = (texts(a), texts(b)); !a.is_empty() && a.intersection(&b).count() * 10 >= a.len().max(b.len()) * 8
+}
+
 /// Tick each of these rows in a list with tick boxes; rows already ticked stay as they are. A name can be a whole row as `collect` gave it.
-/// Returns the ones that are not ticked in the end.
-pub fn pick(h: &dyn Host, names: &[String]) -> Result<Vec<String>, String> {
-    let is = |r: &[Word], n: &str| n.trim_end_matches(TICK).split(" / ").all(|p| r.iter().any(|w| w.0 == p || key(&w.0) == key(p) && !key(p).is_empty()));
+/// `at_end`: the list was just read to its end, so going up once passes every row. Returns the ones that are not ticked in the end.
+pub fn pick(h: &dyn Host, names: &[String], at_end: bool) -> Result<Vec<String>, String> {
+    let is = |r: &[Word], n: &str| n.trim_end_matches(TICK).split(" / ").all(|p| r.iter().any(|w| w.0 == p || alike(&w.0) == alike(p) && !key(p).is_empty()));
     let (mut left, mut sure) = (names.to_vec(), false);
-    for down in [true, false] {
-        let mut dry = 0;
+    for down in [false, true].into_iter().take(if at_end { 1 } else { 2 }) {
+        let (mut dry, mut before) = (0, vec![]);
         for _ in 0..300 {
             let mut words = page(h)?;
+            if same_rows(&before, &words) { dry += 1; if dry == 2 { break; } } else { dry = 0; }
             for again in 0..4 {
                 left.retain(|n| !rows(&words).iter().any(|r| ticked(r) && is(r, n))); // counts only once its tick is seen
                 if left.is_empty() || STOP.load(SeqCst) { return Ok(left); }
@@ -85,13 +102,14 @@ pub fn pick(h: &dyn Host, names: &[String]) -> Result<Vec<String>, String> {
                     if STOP.load(SeqCst) { return Ok(left); }
                     h.act(&format!("tap {:.4} {:.4}", r[0].1, r[0].2))?; h.pause(0.12);
                 }
-                h.pause(0.3); let now = page(h)?;
+                h.pause(0.3); let mut now = page(h)?;
+                let on = |now: &[Word], n: &[Word]| rows(now).iter().any(|r| ticked(r) && is(r, &n.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" / ")));
+                for _ in 0..3 { if sure || !stayed(&words, &now) || on(&now, &todo[0]) { break; } h.pause(0.7); now = page(h)?; } // a tick can be slow to show
                 if !stayed(&words, &now) { return Err("tapping a row opened another page or moved the list, so check what happened".into()); }
-                if !sure && !rows(&now).iter().any(|r| ticked(r) && is(r, &todo[0].iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" / "))) { return Err("one row was tapped but no tick can be seen, so look at the screen before going on".into()); }
+                if !sure && !on(&now, &todo[0]) { return Err("one row was tapped but no tick can be seen, so look at the screen before going on".into()); }
                 sure = true; words = now;
             }
-            step(h, down)?;
-            h.act("shot 1")?; if stayed(&words, &h.words("1")?) { dry += 1; if dry == 2 { break; } } else { dry = 0; }
+            before = words; step(h, down)?;
         }
     }
     Ok(left)
@@ -177,8 +195,8 @@ mod tests {
     use std::sync::Mutex;
     fn w(t: &str, x: f64, y: f64) -> Word { (t.into(), x, y) }
     /// A list of people, five to a page, and an app with a few pages.
-    struct Fake { people: Vec<(&'static str, &'static str)>, top: Mutex<usize>, at: Mutex<String>, did: Mutex<Vec<String>>, on: Mutex<Vec<&'static str>>, pics: Mutex<std::collections::HashMap<String, usize>> }
-    impl Fake { fn new(at: &str) -> Fake { Fake { people: vec![], top: Mutex::new(0), at: Mutex::new(at.into()), did: Mutex::new(vec![]), on: Mutex::new(vec![]), pics: Default::default() } } }
+    struct Fake { people: Vec<(&'static str, &'static str)>, top: Mutex<usize>, at: Mutex<String>, did: Mutex<Vec<String>>, on: Mutex<Vec<&'static str>>, pics: Mutex<std::collections::HashMap<String, usize>>, bounce: Mutex<bool> }
+    impl Fake { fn new(at: &str) -> Fake { Fake { people: vec![], top: Mutex::new(0), at: Mutex::new(at.into()), did: Mutex::new(vec![]), on: Mutex::new(vec![]), pics: Default::default(), bounce: Default::default() } } }
     fn screen(n: &str) -> Vec<Word> { match n { "home" => vec![w("Photos", 0.2, 0.2), w("Mail", 0.4, 0.2), w("Maps", 0.6, 0.2)], "app" => vec![w("General", 0.3, 0.3), w("Display", 0.3, 0.4), w("Battery", 0.3, 0.5)],
         "display" => vec![w("Light", 0.3, 0.3), w("Dark (selected)", 0.7, 0.3), w("Text Size", 0.3, 0.5)], _ => vec![w("Something", 0.1, 0.3), w("Else", 0.1, 0.4), w("Here", 0.1, 0.5)] } }
     impl Host for Fake {
@@ -187,17 +205,21 @@ mod tests {
             self.did.lock().unwrap().push(c.into());
             let mut t = self.top.lock().unwrap(); let end = self.people.len().saturating_sub(5);
             if let Some(y) = c.strip_prefix("tap 0.3000 ").filter(|_| !self.people.is_empty()) { let n = self.people[*t + ((y.parse::<f64>().unwrap() - 0.2) * 10.0).round() as usize].0; let mut on = self.on.lock().unwrap(); if on.contains(&n) { on.retain(|x| *x != n) } else { on.push(n) } }
+            if c.starts_with("scroll") { *self.bounce.lock().unwrap() = *t == if c.starts_with("scroll .5 .84") { end } else { 0 }; }
             if c.starts_with("scroll .5 .84") { *t = (*t + 3).min(end); } else if c.starts_with("scroll") || c.starts_with("drag") { *t = t.saturating_sub(3); }
             let mut at = self.at.lock().unwrap(); if c == "open Settings" { *at = "app".into() } else if c == "tap 0.3000 0.4000" && *at == "app" { *at = "display".into() }
             Ok(())
         }
         fn words(&self, pic: &str) -> Result<Vec<Word>, String> {
             if self.people.is_empty() { return Ok(screen(&self.at.lock().unwrap())); }
+            let off = if std::mem::take(&mut *self.bounce.lock().unwrap()) { 0.03 } else { 0.0 }; // past its end a list springs back
             let t = self.pics.lock().unwrap()[pic]; let on = self.on.lock().unwrap();
-            Ok(self.people[t..(t + 5).min(self.people.len())].iter().enumerate().flat_map(|(i, p)| { let y = 0.2 + 0.1 * i as f64; let mut r = vec![w(p.0, 0.3, y), w(&format!("@{}", p.0), 0.3, y + 0.02), w(p.1, 0.85, y + 0.01)]; if on.contains(&p.0) { r.push(w(&format!("{} (selected)", p.0), 0.93, y + 0.01)); } r }).collect())
+            Ok(self.people[t..(t + 5).min(self.people.len())].iter().enumerate().flat_map(|(i, p)| { let y = 0.2 + off + 0.1 * i as f64; let mut r = vec![w(p.0, 0.3, y), w(&format!("@{}", p.0), 0.3, y + 0.02), w(p.1, 0.85, y + 0.01)]; if on.contains(&p.0) { r.push(w(&format!("{} (selected)", p.0), 0.93, y + 0.01)); } r }).collect())
         }
-        fn think(&self, _: &str, _: &str) -> Result<String, String> { Err("no AI".into()) }
-        fn tell(&self, _: Value) {} fn answer(&self) -> String { "no".into() } fn pause(&self, _: f64) {}
+        fn think(&self, _: &str, _: &str) -> Result<String, String> { if self.people.is_empty() { return Err("no AI".into()); }
+            Ok(if self.on.lock().unwrap().is_empty() { r#"{"do":[{"collect":"","choose":"short names"}],"done":false}"# } else { r#"{"do":[],"done":true,"say":"ok"}"# }.into()) }
+        fn choose(&self, _: &str, rows: &[String]) -> Result<Vec<usize>, String> { Ok((0..rows.len()).filter(|i| rows[*i].starts_with("Jo") || rows[*i].starts_with("Bob")).collect()) }
+        fn tell(&self, m: Value) { if m["ask"] == 1 { self.did.lock().unwrap().push(m["say"].as_str().unwrap().into()); } } fn answer(&self) -> String { "yes".into() } fn pause(&self, _: f64) {}
     }
     const PEOPLE: [&str; 11] = ["Ann", "Bob", "Cat", "Dee", "Eve", "Fay", "Gus", "Hal", "Ivy", "Jo", "Kim"];
     fn list() -> Fake { Fake { people: PEOPLE.iter().enumerate().map(|(i, n)| (*n, if i % 2 == 0 { "Friends" } else { "Following" })).collect(), ..Fake::new("") } }
@@ -209,10 +231,17 @@ mod tests {
     #[test] fn picks_each_name_once_and_reports_the_missing() {
         let _g = crate::brain::ONE.lock(); STOP.store(false, SeqCst); let f = list(); *f.top.lock().unwrap() = 5; f.on.lock().unwrap().push("Ann");
         assert_eq!(collect(&f, "").unwrap()[0], "Ann / @Ann / Friends (selected)"); *f.top.lock().unwrap() = 0;
-        assert_eq!(pick(&f, &["Kim".into(), "Bob / @Bob / Following".into(), "Ann".into(), "Zed".into()]).unwrap(), ["Zed"]);
+        assert_eq!(pick(&f, &["Kim".into(), "Bob / @Bob / Following".into(), "Ann".into(), "Zed".into()], false).unwrap(), ["Zed"]);
         assert_eq!(*f.on.lock().unwrap(), ["Ann", "Bob", "Kim"]); // Ann was ticked already and stays so
         assert_eq!(f.did.lock().unwrap().iter().filter(|c| c.starts_with("tap 0.3")).count(), 2);
+        let n = f.did.lock().unwrap().iter().filter(|c| c.starts_with("scroll")).count(); assert!(n < 25, "scrolled {n} times"); // it notices both ends
     }
+    #[test] fn choosing_asks_once_then_ticks_only_those() {
+        let _g = crate::brain::ONE.lock(); let f = list(); crate::brain::command(&f, "tick the short names", &Default::default());
+        let mut on = f.on.lock().unwrap().clone(); on.sort(); assert_eq!(on, ["Bob", "Jo"]);
+        assert_eq!(f.did.lock().unwrap().iter().filter(|c| c.starts_with("I'm about")).collect::<Vec<_>>(), ["I'm about to select 2 of 11: Bob, Jo. Should I?"]);
+    }
+    #[test] fn a_notification_is_noticed() { assert!(banner(&[w("Venmo", 0.2, 0.08), w("now", 0.9, 0.08)]) && !banner(&[w("now", 0.3, 0.4)])); }
     #[test] fn a_known_request_takes_the_shortest_way_without_ai() {
         let _g = crate::brain::ONE.lock(); STOP.store(false, SeqCst);
         let mut m = Map::read("broken"); let ask = "Is dark mode on?";

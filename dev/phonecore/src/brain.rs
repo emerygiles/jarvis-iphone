@@ -12,6 +12,8 @@ pub trait Host: Sync {
     fn words(&self, picture: &str) -> Result<Vec<Word>, String>;
     /// Picture plus note to the AI; its reply. Err when no AI is reachable.
     fn think(&self, picture: &str, note: &str) -> Result<String, String>;
+    /// Which of these rows fit, by position. Judged in small parts, since an AI given hundreds at once starts to pick them all.
+    fn choose(&self, _want: &str, _rows: &[String]) -> Result<Vec<usize>, String> { Err("no AI".into()) }
     fn tell(&self, message: Value);
     fn answer(&self) -> String;
     /// What is kept between runs: map.json (known screens) and user.json (what it learned about the user).
@@ -252,6 +254,12 @@ pub fn command(h: &dyn Host, text: &str, apps: &HashMap<String, String>) {
     h.tell(if STOP.swap(false, SeqCst) { json!({"say": "Stopped.", "done": 1}) } else { end });
 }
 
+const ONLY: &str = "\nReply with the JSON object only.";
+fn judged(h: &dyn Host, request: &str, which: &str, rows: &[String]) -> Result<Vec<String>, String> {
+    h.tell(json!({"status": format!("Choosing from {} rows…", rows.len())}));
+    Ok(h.choose(&format!("The user's request: {}\nRows wanted: {}", request.lines().next().unwrap_or(""), if which.is_empty() { "the ones the request is about" } else { which }), rows)?.into_iter().filter_map(|i| rows.get(i).cloned()).collect())
+}
+
 fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
     let (mut note, mut typed, mut retried, mut searching, mut fresh, mut doubted, mut failed) = (format!("User says: {request}"), false, false, false, false, false, false);
     let mut map = Map::read(&h.load("map.json")); let mut known = user::read(&h.load("user.json")); let mut list: Vec<String> = vec![]; // the rows read last, by number
@@ -271,7 +279,7 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
         });
         let raw = match raw { Ok(r) => r, Err(e) if e == "no AI" => return Ok("I need the AI for that one, and it isn't connected.".into()), Err(e) if e.starts_with("Today's") || e.starts_with("Your OpenRouter") => return Ok(e), Err(e) => {
             h.tell(json!({"status": e})); if failed { return Ok("The AI didn't answer. Please try again.".into()); }
-            failed = true; h.pause(1.5); continue;
+            failed = true; if !note.contains(ONLY) { note += ONLY; } h.pause(1.5); continue;
         } };
         failed = false;
         if STOP.load(SeqCst) { return Ok(String::new()); }
@@ -302,23 +310,28 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
                 let now = danger(a, at.as_ref(), typed);
                 if now != risk { note = "The screen changed. Look again.".into(); continue 'step; }
             }
+            let (mut names, mut at_end): (Option<Vec<String>>, bool) = (None, false); let mut total = list.len();
             if let Some(only) = a["collect"].as_str() {
                 h.tell(json!({"status": "Reading the whole list…"})); let all = lists::collect(h, only)?;
                 if STOP.load(SeqCst) { return Ok(String::new()); }
                 h.tell(json!({"status": format!("Read {} rows", all.len())}));
-                note = format!("The whole list, {} rows{}. It is now scrolled to its end, so the screen shows only the last few. If you choose from it, judge every one of these rows from first to last and pick the number of each that fits, even if that is hundreds (pick asks the user, so do not ask yourself):\n{}", all.len(), if only.is_empty() { String::new() } else { format!(" marked {only}") }, all.iter().enumerate().map(|(i, r)| format!("{} {r}", i + 1)).collect::<Vec<_>>().join("\n")); list = all; continue 'step;
+                total = all.len();
+                if let Some(which) = a["choose"].as_str().filter(|w| !w.trim().is_empty()) { match judged(h, request, which, &all) { Ok(v) => { names = Some(v); at_end = true; } Err(e) => { note = format!("Choosing from the list failed: {e}"); continue 'step; } } }
+                else { note = format!("The whole list, {} rows{}. It is now scrolled to its end, so the screen shows only the last few. If you choose from it, judge every one of these rows from first to last and pick the number of each that fits, even if that is hundreds (pick asks the user, so do not ask yourself):\n{}", all.len(), if only.is_empty() { String::new() } else { format!(" marked {only}") }, all.iter().enumerate().map(|(i, r)| format!("{} {r}", i + 1)).collect::<Vec<_>>().join("\n")); list = all; continue 'step; }
             }
-            if let Some(names) = a["pick"].as_array() {
-                let mut names: Vec<String> = names.iter().map(|n| { let t = n.as_str().map_or(n.to_string(), str::to_owned); t.parse::<usize>().ok().and_then(|i| list.get(i.wrapping_sub(1)).cloned()).unwrap_or(t) }).collect();
-                names.retain(|n| !n.ends_with(" (selected)")); if names.is_empty() { note = "Those are all ticked already.".into(); continue 'step; }
+            if let Some(n) = a["pick"].as_array() {
+                names = Some(if n.len() > 40 && !list.is_empty() { match judged(h, request, "", &list) { Ok(v) => v, Err(e) => { note = format!("Choosing from the list failed: {e}"); continue 'step; } } } else { n.iter().map(|n| { let t = n.as_str().map_or(n.to_string(), str::to_owned); t.parse::<usize>().ok().and_then(|i| list.get(i.wrapping_sub(1)).cloned()).unwrap_or(t) }).collect() });
+            }
+            if let Some(mut names) = names {
+                names.retain(|n| !n.ends_with(" (selected)") && !key(n).contains("selectall")); if names.is_empty() { note = "No row fits that is not ticked already.".into(); continue 'step; }
                 let short: Vec<&str> = names.iter().map(|n| n.split(" / ").next().unwrap_or(n)).collect(); let more = short.len().saturating_sub(8);
                 if more > 0 { h.tell(json!({"status": short.join(", ")})); } // all of them, to read in the app
                 let few = short[..short.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() };
-                h.tell(json!({"say": format!("I'm about to select {}: {few}. Should I?", names.len()), "ask": 1}));
+                h.tell(json!({"say": format!("I'm about to select {}{}: {few}. Should I?", names.len(), if total > names.len() { format!(" of {total}") } else { String::new() }), "ask": 1}));
                 let reply = h.answer();
                 if STOP.load(SeqCst) { return Ok(String::new()); }
                 if !YES.is_match(&reply) { note = format!("The user did not approve that. They said: {reply}"); continue 'step; }
-                note = match lists::pick(h, &names) { Ok(left) if left.is_empty() => "All of them are ticked now. Save it if the page has a Done or Save button.".into(), Ok(left) => format!("All are ticked but these, which were not found: {}", left.join(", ")), Err(e) => format!("Selecting failed: {e}") };
+                note = match lists::pick(h, &names, at_end) { Ok(left) if left.is_empty() => "All of them are ticked now. Save it if the page has a Done or Save button.".into(), Ok(left) => format!("All are ticked but these, which were not found: {}. Do not look for them; save the rest if the page has a Done or Save button.", left.join(", ")), Err(e) => format!("Selecting failed: {e}") };
                 continue 'step;
             }
             asked |= !risk.is_empty();

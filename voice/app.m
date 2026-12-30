@@ -253,7 +253,7 @@ static NSString *transcribe(long from, long to) {
 - (id)post:(NSString *)body to:(NSString *)to {  // to is "URL KEY"; nil when the service can't be reached
   Range sp = [to rangeOfString:@" "]; if (!sp.length) return nil;
   NSMutableURLRequest *q = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[to substringToIndex:sp.location]]];
-  [q setHTTPMethod:@"POST"]; BOOL big = [body rangeOfString:@"The whole list, "].length > 0; [q setTimeoutInterval:big ? 25 : 7]; [q setHTTPBody:[body dataUsingEncoding:UTF8]];
+  [q setHTTPMethod:@"POST"]; BOOL big = [body rangeOfString:@"The whole list, "].length || [body rangeOfString:@"You choose rows from part"].length; [q setTimeoutInterval:big ? 25 : 7]; [q setHTTPBody:[body dataUsingEncoding:UTF8]];
   [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"]; [q setValue:[NSString stringWithFormat:@"Bearer %@", [to substringFromIndex:sp.location + 1]] forHTTPHeaderField:@"Authorization"];
   __block NSString *out = nil; id sem = dispatch_semaphore_create(0);
   [[[NSURLSession sharedSession] dataTaskWithRequest:q completionHandler:^(NSData *d, id r, NSError *e) { if (d && !e) out = [[NSString alloc] initWithData:d encoding:UTF8]; dispatch_semaphore_signal(sem); }] resume];
