@@ -1,7 +1,7 @@
 //! The discrete maths that saves AI calls.
 //! Sets: read a whole list by scrolling until a page adds nothing new, filter it here, and show it to the AI once.
 //! Graphs: screens are nodes, actions are edges. A request done before is replayed along the shortest path, with no AI.
-use crate::brain::{Host, STOP, Word, act, danger, find, key, settle, stayed};
+use crate::brain::{Host, STOP, Word, act, danger, find, key, settle, sliding, stayed};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::Ordering::SeqCst;
@@ -21,6 +21,12 @@ fn page(h: &dyn Host) -> Result<Vec<Word>, String> {
         h.pause(1.0); // a notification covers rows, and a tap could open it: it leaves by itself
     }
     Err("a notification is covering the top of the list".into())
+}
+/// The same for a list that should be at rest already: both pictures are read at once.
+fn quick_page(h: &dyn Host) -> Result<Vec<Word>, String> {
+    h.act("shot 1")?; h.act("shot 2")?;
+    let (a, b) = std::thread::scope(|s| { let a = s.spawn(|| h.words("1")); let b = h.words("2"); (a.join().unwrap_or(Err("reading crashed".into())), b) });
+    let (a, b) = (a?, b?); if sliding(&a, &b) || banner(&b) { page(h) } else { Ok(b) }
 }
 fn banner(words: &[Word]) -> bool { words.iter().any(|w| w.1 > 0.75 && w.2 > 0.04 && w.2 < 0.16 && key(&w.0) == "now") }
 /// Letters the reader mixes up count as the same.
@@ -87,31 +93,44 @@ fn same_rows(a: &[Word], b: &[Word]) -> bool {
 /// `at_end`: the list was just read to its end, so going up once passes every row. Returns the ones that are not ticked in the end.
 pub fn pick(h: &dyn Host, names: &[String], at_end: bool) -> Result<Vec<String>, String> {
     let is = |r: &[Word], n: &str| n.trim_end_matches(TICK).split(" / ").all(|p| r.iter().any(|w| w.0 == p || alike(&w.0) == alike(p) && !key(p).is_empty()));
-    let (mut left, mut sure) = (names.to_vec(), false);
-    for down in [false, true].into_iter().take(if at_end { 1 } else { 2 }) {
-        let (mut dry, mut before) = (0, vec![]);
-        for _ in 0..300 {
-            let mut words = page(h)?;
-            if same_rows(&before, &words) { dry += 1; if dry == 2 { break; } } else { dry = 0; }
-            for again in 0..4 {
-                left.retain(|n| !rows(&words).iter().any(|r| ticked(r) && is(r, n))); // counts only once its tick is seen
-                if left.is_empty() || STOP.load(SeqCst) { return Ok(left); }
-                let todo: Vec<_> = rows(&words).into_iter().filter(|r| !ticked(r) && left.iter().any(|n| is(r, n))).collect();
-                if todo.is_empty() || again == 3 { break; }
-                for r in todo.iter().take(if sure { 99 } else { 1 }) { // the first one alone: is this really a list with tick boxes?
-                    if STOP.load(SeqCst) { return Ok(left); }
-                    h.act(&format!("tap {:.4} {:.4}", r[0].1, r[0].2))?; h.pause(0.12);
+    let label = |r: &[Word]| r.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" / ");
+    let has_tick = |now: &[Word], n: &str| rows(now).iter().any(|r| ticked(r) && is(r, n));
+    let (mut left, mut sure, mut tapped) = (names.to_vec(), false, HashSet::new());
+    std::thread::scope(|s| -> Result<(), String> {
+        for (pass, down) in [false, true].into_iter().enumerate() {
+            if pass == 1 && at_end && !left.iter().any(|n| tapped.contains(n)) { break; } // the rest were never seen; only a missed tap is worth going back for
+            let (mut dry, mut before) = (0, vec![]);
+            let mut check: Option<std::thread::ScopedJoinHandle<Result<Vec<Word>, String>>> = None; // the last page's ticks, read while the list already moves on
+            for _ in 0..300 {
+                let words = quick_page(h)?;
+                if let Some(c) = check.take() {
+                    let now = c.join().unwrap_or(Err("reading crashed".into()))?;
+                    if !banner(&now) && !same_rows(&before, &now) { return Err("tapping a row opened another page or moved the list, so check what happened".into()); }
+                    left.retain(|n| !has_tick(&now, n)); // counts only once its tick is seen
                 }
-                h.pause(0.3); let mut now = page(h)?;
-                let on = |now: &[Word], n: &[Word]| rows(now).iter().any(|r| ticked(r) && is(r, &n.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" / ")));
-                for _ in 0..3 { if sure || !stayed(&words, &now) || on(&now, &todo[0]) { break; } h.pause(0.7); now = page(h)?; } // a tick can be slow to show
-                if !stayed(&words, &now) { return Err("tapping a row opened another page or moved the list, so check what happened".into()); }
-                if !sure && !on(&now, &todo[0]) { return Err("one row was tapped but no tick can be seen, so look at the screen before going on".into()); }
-                sure = true; words = now;
+                left.retain(|n| !has_tick(&words, n));
+                if left.is_empty() || STOP.load(SeqCst) { return Ok(()); }
+                if same_rows(&before, &words) { dry += 1; if dry == 2 { break; } } else { dry = 0; }
+                let mut todo: Vec<_> = rows(&words).into_iter().filter(|r| !ticked(r) && left.iter().any(|n| is(r, n))).collect();
+                tapped.extend(left.iter().filter(|n| todo.iter().any(|r| is(r, n))).cloned());
+                if !sure && !todo.is_empty() { // the first one alone: is this really a list with tick boxes?
+                    let one = todo.remove(0); h.act(&format!("tap {:.4} {:.4}", one[0].1, one[0].2))?; h.pause(0.3);
+                    let mut now = page(h)?;
+                    for _ in 0..3 { if !stayed(&words, &now) || has_tick(&now, &label(&one)) { break; } h.pause(0.7); now = page(h)?; } // a tick can be slow to show
+                    if !stayed(&words, &now) { return Err("tapping a row opened another page or moved the list, so check what happened".into()); }
+                    if !has_tick(&now, &label(&one)) { return Err("one row was tapped but no tick can be seen, so look at the screen before going on".into()); }
+                    left.retain(|n| !has_tick(&now, n)); sure = true;
+                }
+                for r in &todo {
+                    if STOP.load(SeqCst) { return Ok(()); }
+                    h.act(&format!("tap {:.4} {:.4}", r[0].1, r[0].2))?; h.pause(0.03);
+                }
+                if !todo.is_empty() { h.pause(0.15); h.act("shot 3")?; check = Some(s.spawn(|| h.words("3"))); }
+                before = words; step(h, down)?;
             }
-            before = words; step(h, down)?;
         }
-    }
+        Ok(())
+    })?;
     Ok(left)
 }
 
@@ -195,8 +214,8 @@ mod tests {
     use std::sync::Mutex;
     fn w(t: &str, x: f64, y: f64) -> Word { (t.into(), x, y) }
     /// A list of people, five to a page, and an app with a few pages.
-    struct Fake { people: Vec<(&'static str, &'static str)>, top: Mutex<usize>, at: Mutex<String>, did: Mutex<Vec<String>>, on: Mutex<Vec<&'static str>>, pics: Mutex<std::collections::HashMap<String, usize>>, bounce: Mutex<bool> }
-    impl Fake { fn new(at: &str) -> Fake { Fake { people: vec![], top: Mutex::new(0), at: Mutex::new(at.into()), did: Mutex::new(vec![]), on: Mutex::new(vec![]), pics: Default::default(), bounce: Default::default() } } }
+    struct Fake { people: Vec<(&'static str, &'static str)>, top: Mutex<usize>, at: Mutex<String>, did: Mutex<Vec<String>>, on: Mutex<Vec<&'static str>>, pics: Mutex<std::collections::HashMap<String, usize>>, bounce: Mutex<bool>, miss: Mutex<usize> }
+    impl Fake { fn new(at: &str) -> Fake { Fake { people: vec![], top: Mutex::new(0), at: Mutex::new(at.into()), did: Mutex::new(vec![]), on: Mutex::new(vec![]), pics: Default::default(), bounce: Default::default(), miss: Default::default() } } }
     fn screen(n: &str) -> Vec<Word> { match n { "home" => vec![w("Photos", 0.2, 0.2), w("Mail", 0.4, 0.2), w("Maps", 0.6, 0.2)], "app" => vec![w("General", 0.3, 0.3), w("Display", 0.3, 0.4), w("Battery", 0.3, 0.5)],
         "display" => vec![w("Light", 0.3, 0.3), w("Dark (selected)", 0.7, 0.3), w("Text Size", 0.3, 0.5)], _ => vec![w("Something", 0.1, 0.3), w("Else", 0.1, 0.4), w("Here", 0.1, 0.5)] } }
     impl Host for Fake {
@@ -204,7 +223,7 @@ mod tests {
             if let Some(n) = c.strip_prefix("shot ") { self.pics.lock().unwrap().insert(n.into(), *self.top.lock().unwrap()); return Ok(()); }
             self.did.lock().unwrap().push(c.into());
             let mut t = self.top.lock().unwrap(); let end = self.people.len().saturating_sub(5);
-            if let Some(y) = c.strip_prefix("tap 0.3000 ").filter(|_| !self.people.is_empty()) { let n = self.people[*t + ((y.parse::<f64>().unwrap() - 0.2) * 10.0).round() as usize].0; let mut on = self.on.lock().unwrap(); if on.contains(&n) { on.retain(|x| *x != n) } else { on.push(n) } }
+            if let Some(y) = c.strip_prefix("tap 0.3000 ").filter(|_| !self.people.is_empty() && { let mut m = self.miss.lock().unwrap(); *m = m.wrapping_sub(1); *m != 0 }) { let n = self.people[*t + ((y.parse::<f64>().unwrap() - 0.2) * 10.0).round() as usize].0; let mut on = self.on.lock().unwrap(); if on.contains(&n) { on.retain(|x| *x != n) } else { on.push(n) } }
             if c.starts_with("scroll") { *self.bounce.lock().unwrap() = *t == if c.starts_with("scroll .5 .84") { end } else { 0 }; }
             if c.starts_with("scroll .5 .84") { *t = (*t + 3).min(end); } else if c.starts_with("scroll") || c.starts_with("drag") { *t = t.saturating_sub(3); }
             let mut at = self.at.lock().unwrap(); if c == "open Settings" { *at = "app".into() } else if c == "tap 0.3000 0.4000" && *at == "app" { *at = "display".into() }
@@ -240,6 +259,13 @@ mod tests {
         let _g = crate::brain::ONE.lock(); let f = list(); crate::brain::command(&f, "tick the short names", &Default::default());
         let mut on = f.on.lock().unwrap().clone(); on.sort(); assert_eq!(on, ["Bob", "Jo"]);
         assert_eq!(f.did.lock().unwrap().iter().filter(|c| c.starts_with("I'm about")).collect::<Vec<_>>(), ["I'm about to select 2 of 11: Bob, Jo. Should I?"]);
+    }
+    #[test] fn a_missed_tap_is_made_up_for() {
+        let _g = crate::brain::ONE.lock(); STOP.store(false, SeqCst);
+        for miss in 2..=11 {
+            let f = list(); *f.top.lock().unwrap() = 6; *f.miss.lock().unwrap() = miss;
+            assert_eq!(pick(&f, &PEOPLE.map(String::from), true).unwrap(), Vec::<String>::new()); assert_eq!(f.on.lock().unwrap().len(), 11, "missed {miss}");
+        }
     }
     #[test] fn a_notification_is_noticed() { assert!(banner(&[w("Venmo", 0.2, 0.08), w("now", 0.9, 0.08)]) && !banner(&[w("now", 0.3, 0.4)])); }
     #[test] fn a_known_request_takes_the_shortest_way_without_ai() {

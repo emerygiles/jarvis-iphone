@@ -68,7 +68,7 @@ pub fn find(target: &Value, words: &[Word]) -> Result<(f64, f64, Vec<String>), S
 }
 
 /// True when a text both pictures share has moved, so a tap could miss.
-fn sliding(a: &[Word], b: &[Word]) -> bool {
+pub fn sliding(a: &[Word], b: &[Word]) -> bool {
     a.iter().any(|w| { let mut m = b.iter().filter(|v| v.0 == w.0); match (m.next(), m.next()) { (Some(v), None) => (v.1 - w.1).abs() > 0.008 || (v.2 - w.2).abs() > 0.004, _ => false } })
 }
 /// True when most texts are still exactly where they were. Bars at the top and bottom stay put on every page, hence "most".
@@ -310,9 +310,9 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
                 let now = danger(a, at.as_ref(), typed);
                 if now != risk { note = "The screen changed. Look again.".into(); continue 'step; }
             }
-            let (mut names, mut at_end): (Option<Vec<String>>, bool) = (None, false); let mut total = list.len();
+            let (mut names, mut at_end): (Option<Vec<String>>, bool) = (None, false); let mut took = String::new(); let mut total = list.len();
             if let Some(only) = a["collect"].as_str() {
-                h.tell(json!({"status": "Reading the whole list…"})); let all = lists::collect(h, only)?;
+                h.tell(json!({"status": "Reading the whole list…"})); let start = std::time::Instant::now(); let all = lists::collect(h, only)?; took = format!("Reading {} rows took {:.0} s. ", all.len(), start.elapsed().as_secs_f64());
                 if STOP.load(SeqCst) { return Ok(String::new()); }
                 h.tell(json!({"status": format!("Read {} rows", all.len())}));
                 total = all.len();
@@ -331,7 +331,9 @@ fn carry_out(h: &dyn Host, request: &str) -> Result<String, String> {
                 let reply = h.answer();
                 if STOP.load(SeqCst) { return Ok(String::new()); }
                 if !YES.is_match(&reply) { note = format!("The user did not approve that. They said: {reply}"); continue 'step; }
+                let start = std::time::Instant::now();
                 note = match lists::pick(h, &names, at_end) { Ok(left) if left.is_empty() => "All of them are ticked now. Save it if the page has a Done or Save button.".into(), Ok(left) => format!("All are ticked but these, which were not found: {}. Do not look for them; save the rest if the page has a Done or Save button.", left.join(", ")), Err(e) => format!("Selecting failed: {e}") };
+                note += &format!("\n({took}Ticking {} took {:.0} s.)", names.len(), start.elapsed().as_secs_f64()); // shown in the steps log
                 continue 'step;
             }
             asked |= !risk.is_empty();
