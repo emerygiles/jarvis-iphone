@@ -25,3 +25,6 @@ dev/whisper/*.zip
 voice/build/
 *.ipa
 __pycache__/
+# the ready-made download
+Jarvis-setup.zip
+env/

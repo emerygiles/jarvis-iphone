@@ -36,71 +36,55 @@ Say *"Jarvis, open TikTok"* or *"Jarvis, make this video 2x speed"* and your iPh
 | iPhone | iOS 27 is what I tested (17 Pro Max, 27.2.1). Other versions may need changes. Developer Mode on. |
 | [LiveContainer](https://github.com/LiveContainer/LiveContainer) | Installed and signed the way its own guide describes. A free Apple ID signature must be renewed every 7 days. |
 | [WireGuard](https://apps.apple.com/app/wireguard/id1441195209) | Free, from the App Store. Used only for the tunnel inside the phone. |
-| Linux computer | x86_64, on the same Wi-Fi. Tested on Fedora 45. About 5 GB of free space. `git`, `curl`, `unzip`, `python3`, and LLVM's `lld` (fetched for you on Fedora). |
+| A computer | Windows or Linux for the ready-made app. To build it: x86_64 Linux (tested on Fedora 45), about 5 GB of free space, `git`, `curl`, `unzip`, `python3`, and LLVM's `lld` (fetched for you on Fedora). |
 | An AI key | [OpenRouter](https://openrouter.ai) is what I use. Any HTTPS service with the usual chat-completions format works. Without a key only simple commands work. |
 
 ## Set it up
 
-### 1. Build
+First, on the phone:
+
+1. Install [LiveContainer](https://github.com/LiveContainer/LiveContainer) the way its guide describes, and open it once.
+2. Install [WireGuard](https://apps.apple.com/app/wireguard/id1441195209).
+3. Turn on **Settings › Privacy & Security › Developer Mode**.
+
+Then choose one way. The phone and the computer must be on the same Wi-Fi.
+
+### The ready-made app (Windows or Linux)
+
+Download `Jarvis-setup.zip` from [Releases](https://github.com/emerygiles/jarvis-iphone/releases) and unzip it.
+
+**Windows:** open `setup.bat`. It asks for your AI key, then does the rest. Windows will warn that it does not know the file, because it is not signed; you can read it in Notepad first. *Windows support is new. The setup scripts are tested on Linux, but nobody has set up a phone from Windows yet. Please report what happens.*
+
+**Linux:** you need Python 3.12.
+
+```bash
+cd Jarvis && python3.12 -m venv env && env/bin/pip install -r voice/requirements.txt
+cp voice/ai.example.txt voice/ai.txt    # then put your key in it
+env/bin/python voice/setup_phone.py
+```
+
+### Build it yourself (Linux)
 
 ```bash
 git clone https://github.com/emerygiles/jarvis-iphone jarvis && cd jarvis
 dev/setup.sh      # fetches the tools into dev/, nothing is installed on your system
 ./build.sh        # runs the tests, then makes voice/HeyPhone.ipa
+cp voice/ai.example.txt voice/ai.txt    # then put your key in it
+dev/agent/bin/python voice/setup_phone.py
 ```
+
+On Windows this may work inside WSL2 (Ubuntu, with `sudo apt install lld`), which I have not tried. Build there, then do the phone setup from Windows itself: WSL2 often cannot find devices on your Wi-Fi.
+
+### What the setup does
+
+It pairs with the phone (you type a code from the computer into **Settings › Developer › Paired Macs**), mounts Apple's developer image, copies the app into LiveContainer, waits while you open it once, copies its settings, and shows a QR code. In WireGuard: **+ › Create from QR code**, name it `HeyPhone`, turn it on. Close Hey Phone fully and open it again. It should say *Say "Jarvis…"*.
 
 The app is called **Hey Phone** on the phone; it answers to "Jarvis".
 
-### 2. Let your computer talk to the phone
-
-Turn on **Settings › Privacy & Security › Developer Mode**. Connect the phone with a cable once and accept *Trust*. Then:
-
-```bash
-export PATH=$PWD/dev/agent/bin:$PATH
-pymobiledevice3 remote pair-host       # then pick this computer on the phone and enter the code
-pymobiledevice3 mounter auto-mount     # the developer image; needed again after each phone restart
-```
-
-If a command has moved in your version, `pymobiledevice3 --help` lists the current names.
-
-### 3. Pair the app itself
-
-The app needs its own pairing record, so that the phone trusts it as a developer computer:
-
-```bash
-dev/phonecore/target/release/examples/pair voice/pairing.plist
-```
-
-On the phone, pick **Hey Phone** where nearby developer computers are offered for pairing (Settings, Developer) and enter the code printed in the terminal.
-
-`voice/pairing.plist` **gives control of your phone. Never share or commit it.** It is in `.gitignore`.
-
-### 4. Install
-
-```bash
-python voice/setup_phone.py --find     # remembers your LiveContainer's id
-python voice/install.py --copy         # copies the app into LiveContainer
-```
-
-Close LiveContainer fully, open it again and run **Hey Phone** once. Allow the microphone and speech recognition.
-
-### 5. Add your AI key
-
-```bash
-cp voice/ai.example.txt voice/ai.txt   # then put your key in it
-```
-
-One service per line: `URL MODEL KEY`. They are tried from top to bottom, so later lines are backups.
-
-### 6. Connect the phone to itself
-
-```bash
-python voice/setup_phone.py
-```
-
-This copies the pairing, your app list and the AI settings to the app and prints a QR code. In WireGuard: **+ › Create from QR code**, name it `HeyPhone`, turn it on. Close Hey Phone fully and open it again. It should say *Say "Jarvis…"*.
-
-Run `python voice/setup_phone.py --keep-tunnel` later to send a new app list or AI key without a new QR code.
+- `voice/pairing.plist` **gives control of your phone. Never share or commit it.**
+- `voice/ai.txt` has one AI service per line: `URL MODEL KEY`. They are tried from top to bottom, so later lines are backups.
+- After a phone restart, run `setup_phone.py --find` once. It mounts the developer image again.
+- `setup_phone.py --keep-tunnel` sends a new app list or AI key without a new QR code.
 
 ## Use it
 
@@ -119,7 +103,7 @@ Run `python voice/setup_phone.py --keep-tunnel` later to send a new app list or 
 
 | | |
 |---|---|
-| "I can't reach the phone's controls" | Turn on the HeyPhone tunnel in WireGuard. After a phone restart, mount the developer image again (step 2). |
+| "I can't reach the phone's controls" | Turn on the HeyPhone tunnel in WireGuard. After a phone restart, run `setup_phone.py --find` to mount the developer image again. |
 | It does not hear you | It must show *Say "Jarvis…"*. Turn on Dictation in Settings › General › Keyboard so offline recognition is downloaded. |
 | The app does not open | LiveContainer's signature may have run out. |
 | It did something odd | `python voice/steps.py` prints every step of the last request: what it saw and what the AI answered. |
@@ -158,6 +142,7 @@ Audio stays on the phone. The text on the screen, and sometimes a picture of it,
 16. "Jarvis" as the wake word
 17. Learning from its user
 18. Fixes and speed, as I find them
+19. Setup from Windows, and a ready-made download
 
 ## Credits
 
